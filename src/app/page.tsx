@@ -1,3 +1,9 @@
+import Link from "next/link";
+import { connection } from "next/server";
+import { Suspense } from "react";
+import { createClient } from "@/lib/supabase/server";
+import { logout } from "./auth/actions";
+
 export default function Home() {
   return (
     <main className="flex flex-1 items-center justify-center bg-zinc-50 px-4 dark:bg-zinc-950">
@@ -5,13 +11,61 @@ export default function Home() {
         <h1 className="text-3xl font-bold tracking-tight text-emerald-600">
           Gym Calendar
         </h1>
+        <p className="mt-2 inline-block rounded-full bg-amber-100 px-3 py-0.5 text-xs font-bold text-amber-800">
+          テスト版
+        </p>
         <p className="mt-4 text-base leading-7 text-zinc-600 dark:text-zinc-300">
           記録から、次のジムの日とメニューを提案するアプリ（準備中）
         </p>
-        <p className="mt-6 inline-block rounded-full bg-emerald-100 px-4 py-1 text-sm font-medium text-emerald-700">
-          フェーズ0：土台づくり
-        </p>
+        <div className="mt-6">
+          <Suspense fallback={<p className="text-sm text-zinc-500">読み込み中…</p>}>
+            <AccountArea />
+          </Suspense>
+        </div>
       </div>
     </main>
+  );
+}
+
+// ログインしているかどうかで、出すものを変える
+async function AccountArea() {
+  // ログインの期限を「今の時刻」で調べるので、前もって作らず、開くたびに作る
+  await connection();
+  const supabase = await createClient();
+  const { data } = await supabase.auth.getClaims();
+
+  if (!data?.claims) {
+    return (
+      <div className="flex flex-col gap-3">
+        <Link
+          href="/signup"
+          className="rounded-lg bg-emerald-600 px-4 py-3 font-bold text-white hover:bg-emerald-700"
+        >
+          新しく登録する
+        </Link>
+        <Link
+          href="/login"
+          className="rounded-lg border border-emerald-600 px-4 py-3 font-bold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-zinc-800"
+        >
+          ログイン
+        </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm break-all text-zinc-700 dark:text-zinc-200">
+        <span className="font-bold">{data.claims.email}</span> でログイン中
+      </p>
+      <form action={logout}>
+        <button
+          type="submit"
+          className="rounded-lg border border-zinc-300 px-4 py-2 text-sm text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        >
+          ログアウト
+        </button>
+      </form>
+    </div>
   );
 }
