@@ -1,5 +1,6 @@
-// フェーズ1 手順7・8：本物のSupabaseで、RLS（守りの設定）が効いているかを2つのアカウントで確かめる。
+// フェーズ1 手順7・8・9-1：本物のSupabaseで、RLS（守りの設定）が効いているかを2つのアカウントで確かめる。
 // 手順8で、共通の37種目・器具・自分だけの刻み（exercise_preferences）の確認を足した。
+// 手順9-1で、記録画面の保存・直す・消す・終える・再開・お気に入りの確認を足した。
 //
 // 使い方（gym-calendar フォルダで）：
 //   node --env-file=.env.local --env-file=.env.test.local scripts/check-rls.mjs
@@ -15,6 +16,8 @@
 // パスワードや鍵は画面に出さない。
 
 import { createClient } from "@supabase/supabase-js";
+// 記録画面と同じ部品で確かめる（Node.js が TypeScript の型を取り除いて読む）
+import { closeSession, deleteSet, getPreviousSets, reopenSession, saveSet, setFavorite, updateSet } from "../src/lib/records/workout.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -68,11 +71,20 @@ const COMMON_SQUAT = "00000000-0000-4000-8000-000000000003";
 const tag = `RLSテスト_${Date.now()}`;
 const made = {}; // アカウント1が作ったもの（後で消す）
 let u2SessionId = null;
+let u2Condition = null;
 
 async function main() {
   const u1 = await signIn(c1, 1);
   const u2 = await signIn(c2, 2);
   check(u1 !== u2, "2つのアカウントは別の人");
+
+  // 終えていないトレーニングがあると、テスト用の回が作れない（1人1つまで）
+  for (const [n, c] of [[1, c1], [2, c2]]) {
+    const open = await c.from("workout_sessions").select("id").is("ended_at", null);
+    if (open.data?.length) {
+      throw new Error(`アカウント${n}に終えていないトレーニングがあります。記録画面で「トレーニングを終える」を押してから、もう一度実行してください`);
+    }
+  }
 
   // ---------- 1. アカウント1がテスト用の記録を作る ----------
   console.log("\n[1] アカウント1がテスト用の記録を作る");
@@ -200,7 +212,71 @@ async function main() {
   const own = await c1.from("exercise_preferences").select("weight_step_kg").eq("exercise_id", COMMON_BENCH);
   check(Number(own.data?.[0]?.weight_step_kg) === 1.25, "アカウント1は自分の刻みが見える");
 
-  console.log("\n[8] アカウント1の記録が無事か");
+  console.log("\n[8] 記録画面のしくみ（二重登録・他人の記録・空の回）");
+  const rec = (setId, sessionId, client, exerciseId = COMMON_BENCH, weightKg = 60, reps = 10) =>
+    saveSet(client, { setId, sessionId, location: "gym", exerciseId, weightKg, reps, rir: null, isUnusual: false });
+  const s1 = crypto.randomUUID();
+  const r1 = await rec(s1, made.session, c1);
+  check(r1.ok && r1.data.set_number === 1, "アカウント1：続きの回にセットを保存できる", r1.ok ? "" : r1.code);
+  const r1again = await rec(s1, made.session, c1, COMMON_BENCH, 99, 99);
+  check(r1again.ok && r1again.data.id === s1 && r1again.data.weight_kg === 60, "同じ番号で送り直しても1件のまま");
+  const cnt = await c1.from("workout_sets").select("id").eq("session_id", made.session).eq("exercise_id", COMMON_BENCH);
+  check(cnt.data?.length === 1, "ベンチのセットは1件だけ");
+  const other = await rec(crypto.randomUUID(), crypto.randomUUID(), c1);
+  check(!other.ok && other.code === "another_session_open", "終えていない回があると、別の回は作れない（回の二重登録なし）");
+
+  check((await rec(crypto.randomUUID(), made.session, c2)).code === "session_not_found", "アカウント2：他人の回にセットを入れられない");
+  const d2 = await deleteSet(c2, s1);
+  check(d2.ok && d2.data.deleted === false, "アカウント2：他人のセットを消せない");
+  check(!(await updateSet(c2, s1, { weightKg: 1, reps: 1, rir: null, isUnusual: false })).ok, "アカウント2：他人のセットを直せない");
+  check(!(await closeSession(c2, made.session, "now")).ok, "アカウント2：他人の回を終えられない");
+  check(!(await reopenSession(c2, made.session)).ok, "アカウント2：他人の回を再開できない");
+
+  // 2人が同時に保存しても混ざらない
+  const [a1, a2] = await Promise.all([
+    rec(crypto.randomUUID(), made.session, c1, COMMON_BENCH, 62.5, 8),
+    rec(crypto.randomUUID(), u2SessionId, c2, COMMON_BENCH, 40, 12),
+  ]);
+  check(a1.ok && a2.ok && a1.data.set_number === 2 && a2.data.set_number === 1, "2人が同時に保存しても、それぞれの回に入る");
+  const p2 = await getPreviousSets(c2, COMMON_BENCH, null);
+  check(p2.ok && p2.data?.sets.every((x) => x.weight_kg === 40), "アカウント2の「前回」にアカウント1の記録は出ない");
+  const p1 = await getPreviousSets(c1, COMMON_BENCH, null);
+  check(p1.ok && p1.data?.sets.length === 2 && p1.data.sets[1].weight_kg === 62.5, "アカウント1の「前回」は自分の2セット（番号順）");
+
+  // 直す
+  const up = await updateSet(c1, s1, { weightKg: 61, reps: 9, rir: 2, isUnusual: true });
+  check(up.ok && up.data.weight_kg === 61 && up.data.rir === 2, "自分のセットを直せる");
+
+  // お気に入り
+  check((await setFavorite(c1, COMMON_SQUAT, true)).ok, "お気に入りにできる（刻みは空のまま）");
+  check((await setFavorite(c1, COMMON_BENCH, true)).ok, "刻みを持つ種目もお気に入りにできる");
+  const benchPref = await c1.from("exercise_preferences").select("weight_step_kg, is_favorite").eq("exercise_id", COMMON_BENCH);
+  check(Number(benchPref.data?.[0]?.weight_step_kg) === 1.25 && benchPref.data?.[0]?.is_favorite === true, "お気に入りにしても自分の刻みは消えない");
+  check(blocked(await c2.from("exercise_preferences").select("*").eq("user_id", u1)), "アカウント2：他人のお気に入りは見えない");
+  check(blocked(await c2.from("exercise_preferences").update({ is_favorite: false }).eq("user_id", u1).select("user_id")), "アカウント2：他人のお気に入りは直せない");
+  check(!(await setFavorite(c2, made.exercise, true)).ok, "アカウント2：他人の種目はお気に入りにできない");
+
+  // 終える・再開
+  check((await closeSession(c1, made.session, "now")).ok, "トレーニングを終えられる");
+  check((await rec(crypto.randomUUID(), made.session, c1)).code === "session_ended", "終えた回にはセットを入れられない");
+  const ro = await reopenSession(c1, made.session);
+  check(ro.ok && ro.data.ended_at === null, "間違えて終えた回を再開できる");
+
+  // 空になった回：入れ物だけ消え、体調の記録は残る
+  const dA = await deleteSet(c2, a2.data.id);
+  check(dA.ok && dA.data.sessionDeleted === true, "最後のセットを消すと、空の回の入れ物も消える");
+  const gone = await c2.from("workout_sessions").select("id").eq("id", u2SessionId);
+  check(gone.data?.length === 0, "空の回はもうない");
+  const ns = crypto.randomUUID();
+  const nsSet = await rec(crypto.randomUUID(), ns, c2);
+  const cond = await c2.from("condition_logs").insert({ kind: "post_workout", session_id: ns, fatigue: 2 }).select("id");
+  u2Condition = cond.data?.[0]?.id ?? null;
+  const dB = nsSet.ok ? await deleteSet(c2, nsSet.data.id) : null;
+  const condLeft = await c2.from("condition_logs").select("session_id").eq("id", u2Condition);
+  check(dB?.ok && dB.data.sessionDeleted && condLeft.data?.length === 1 && condLeft.data[0].session_id === null, "空の回を消しても、その回の体調の記録は残る");
+  check((await c1.from("workout_sets").select("id").eq("session_id", made.session)).data?.length === 3, "アカウント1のセットは消えていない");
+
+  console.log("\n[9] アカウント1の記録が無事か");
   const checks = [
     ["exercises", made.exercise, (r) => r.name === tag && r.equipment === "dumbbell" && r.archived_at === null],
     ["workout_sessions", made.session, (r) => r.memo === tag],
@@ -218,6 +294,11 @@ async function main() {
 async function cleanup() {
   console.log("\n[後片付け] テストで作った記録を消す");
   // セット・体調 → トレーニング → 種目 の順に消す
+  if (u2Condition) {
+    await c2.from("condition_logs").delete().eq("id", u2Condition);
+    check((await c2.from("condition_logs").select("id").eq("id", u2Condition)).data?.length === 0, "condition_logs（アカウント2）：消した");
+  }
+  await c1.from("exercise_preferences").delete().eq("exercise_id", COMMON_SQUAT);
   if (made.pref) {
     await c1.from("exercise_preferences").delete().eq("exercise_id", COMMON_BENCH);
     const left = await c1.from("exercise_preferences").select("exercise_id").eq("exercise_id", COMMON_BENCH);

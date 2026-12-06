@@ -55,6 +55,12 @@ async function AccountArea() {
 
   return (
     <div className="space-y-4">
+      <Link
+        href="/record"
+        className="flex min-h-14 items-center justify-center rounded-xl bg-emerald-600 px-4 text-lg font-bold text-white hover:bg-emerald-700"
+      >
+        筋トレを記録する
+      </Link>
       <p className="text-sm break-all text-zinc-700 dark:text-zinc-200">
         <span className="font-bold">{data.claims.email}</span> でログイン中
       </p>
