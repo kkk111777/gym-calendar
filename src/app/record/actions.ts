@@ -102,9 +102,11 @@ export async function setFavoriteAction(exerciseId: string, isFavorite: boolean)
   return setFavorite(supabase, exerciseId, isFavorite === true);
 }
 
-export async function getPreviousSetsAction(exerciseId: string, currentSessionId: string | null) {
+// before を渡すと、その時刻より前に始めた回から探す（過去の回に足すとき）
+export async function getPreviousSetsAction(exerciseId: string, currentSessionId: string | null, before: string | null = null) {
   if (!isUuid(exerciseId) || (currentSessionId !== null && !isUuid(currentSessionId))) return fail("bad_input");
+  if (before !== null && (typeof before !== "string" || Number.isNaN(Date.parse(before)))) return fail("bad_input");
   const supabase = await loggedInClient();
   if (!supabase) return fail("not_logged_in");
-  return getPreviousSets(supabase, exerciseId, currentSessionId);
+  return getPreviousSets(supabase, exerciseId, currentSessionId, before);
 }

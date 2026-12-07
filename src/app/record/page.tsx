@@ -6,8 +6,8 @@ import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/server";
 import {
   closeSession,
+  fetchRecentSets,
   groupPreviousSessions,
-  SET_WITH_SESSION_COLUMNS,
   toSet,
   type Equipment,
   type Location,
@@ -36,7 +36,9 @@ export default function RecordPage() {
           <Link href="/" className="text-sm font-bold text-emerald-600">
             Gym Calendar <span className="font-normal text-zinc-500">（テスト版）</span>
           </Link>
-          <span className="text-sm font-bold text-zinc-700 dark:text-zinc-200">筋トレの記録</span>
+          <Link href="/history" className="inline-flex min-h-11 items-center text-sm font-bold text-emerald-700 dark:text-emerald-400">
+            過去の記録 →
+          </Link>
         </header>
         <Suspense fallback={<p className="py-10 text-center text-zinc-500">読み込み中…</p>}>
           <RecordLoader />
@@ -62,11 +64,8 @@ async function RecordLoader() {
       .order("created_by", { ascending: true, nullsFirst: true })
       .order("id", { ascending: true }),
     supabase.from("exercise_preferences").select("exercise_id, weight_step_kg, is_favorite"),
-    supabase
-      .from("workout_sets")
-      .select(SET_WITH_SESSION_COLUMNS)
-      .order("created_at", { ascending: false })
-      .limit(HISTORY_ROWS),
+    // 回の開始時刻の新しい順（過去の回に後から足したセットも、その日の位置に並ぶ）
+    fetchRecentSets(supabase, { limit: HISTORY_ROWS }),
     // 一番新しい回は、そのセットも一緒に読む（通信を1回ですませる）
     supabase
       .from("workout_sessions")
@@ -76,7 +75,7 @@ async function RecordLoader() {
       .maybeSingle(),
   ]);
 
-  const loadError = [profile, settings, exercises, prefs, recent, latest].find((r) => r.error);
+  const loadError = [profile, settings, exercises, prefs, latest].find((r) => r.error) || !recent.ok;
   if (loadError) {
     return (
       <p role="alert" className="mt-6 rounded-lg bg-red-50 p-4 text-sm text-red-700 dark:bg-red-950 dark:text-red-200">
@@ -99,7 +98,7 @@ async function RecordLoader() {
     };
   });
 
-  const recentRows = (recent.data ?? []) as Record<string, unknown>[];
+  const recentRows = recent.ok ? recent.data : [];
   const recentIds: string[] = [];
   for (const r of recentRows) {
     const id = String(r.exercise_id);

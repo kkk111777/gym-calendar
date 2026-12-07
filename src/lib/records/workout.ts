@@ -70,7 +70,15 @@ export function toSet(row: Record<string, unknown>): WorkoutSet {
 // DB のエラーを、画面で使う短い合図に変える
 function codeOf(error: { message?: string; code?: string } | null): string {
   const m = error?.message ?? "";
-  for (const known of ["another_session_open", "session_not_found", "session_ended", "not_logged_in"]) {
+  for (const known of [
+    "another_session_open",
+    "session_not_found",
+    "session_ended",
+    "session_open",
+    "future_time",
+    "bad_time",
+    "not_logged_in",
+  ]) {
     if (m.includes(known)) return known;
   }
   if (error?.code === "23514") return "out_of_range"; // 値の範囲の決まりに合わない
@@ -170,7 +178,6 @@ export async function setFavorite(
 // 読む
 // ---------------------------------------------------------------------
 
-// 前回の記録：今の回を除いて、この種目をやった一番新しい回の全セット（番号順）
 // 前回の記録（種目ごとに、新しい回から順に）。ページを開くときに先に読んでおき、
 // 種目を選ぶたびに通信しなくてすむようにする。
 export type PreviousSession = { sessionId: string; startedAt: string; sets: WorkoutSet[] };
@@ -179,6 +186,8 @@ export type PreviousSession = { sessionId: string; startedAt: string; sets: Work
 export const SET_WITH_SESSION_COLUMNS = `${SET_COLUMNS}, workout_sessions!inner(started_at)`;
 
 function startedAtOf(row: Record<string, unknown>): string {
+  // recent_workout_sets（DBの関数）からは started_at がそのまま来る
+  if (row.started_at) return String(row.started_at);
   const ses = row.workout_sessions as { started_at?: unknown } | { started_at?: unknown }[] | null | undefined;
   const one = Array.isArray(ses) ? ses[0] : ses;
   return one?.started_at ? String(one.started_at) : "";
@@ -205,24 +214,136 @@ export function groupPreviousSessions(
   return out;
 }
 
+// 最近のセットを「回の開始時刻」の新しい順に読む（DB の関数 recent_workout_sets）
+//   過去の回に後から足したセットも、その回の日時の位置に並ぶ。
+export async function fetchRecentSets(
+  client: SupabaseClient,
+  opts: { limit: number; exerciseId?: string | null; before?: string | null; excludeSessionId?: string | null },
+): Promise<Result<Record<string, unknown>[]>> {
+  const { data, error } = await client.rpc("recent_workout_sets", {
+    p_limit: opts.limit,
+    p_exercise_id: opts.exerciseId ?? null,
+    p_before: opts.before ?? null,
+    p_exclude_session: opts.excludeSessionId ?? null,
+  });
+  if (error) return { ok: false, code: codeOf(error) };
+  return { ok: true, data: (data ?? []) as Record<string, unknown>[] };
+}
+
+// 前回の記録：今の回を除いて、この種目をやった一番新しい回の全セット（番号順）
+//   before を渡すと、その時刻より前に始めた回だけから探す（過去の回に足すとき）
 export async function getPreviousSets(
   client: SupabaseClient,
   exerciseId: string,
   currentSessionId: string | null,
+  before: string | null = null,
 ): Promise<Result<{ startedAt: string; sets: WorkoutSet[] } | null>> {
-  // 1回の通信で読む：この種目の新しいセットを、回の開始時刻つきで
-  // （1つの回で同じ種目を60セットより多くすることはないとみなす）
+  // 1つの回で同じ種目を60セットより多くすることはないとみなす
+  const r = await fetchRecentSets(client, { limit: 60, exerciseId, before, excludeSessionId: currentSessionId });
+  if (!r.ok) return r;
+  const latest = groupPreviousSessions(r.data, 1)[exerciseId]?.[0];
+  return { ok: true, data: latest ? { startedAt: latest.startedAt, sets: latest.sets } : null };
+}
+
+// ---------------------------------------------------------------------
+// 過去の記録（手順9-2）
+// ---------------------------------------------------------------------
+export type PastSessionInput = {
+  setId: string;
+  sessionId: string;
+  // 回がまだDBにないときだけ使う（最初のセットと一緒に回を作る）
+  startedAt: string | null;
+  endedAt: string | null;
+  location: Location;
+  exerciseId: string;
+  weightKg: number;
+  reps: number;
+  rir: number | null;
+  isUnusual: boolean;
+};
+
+export async function savePastSet(client: SupabaseClient, input: PastSessionInput): Promise<Result<WorkoutSet>> {
+  const { data, error } = await client.rpc("save_past_workout_set", {
+    p_set_id: input.setId,
+    p_session_id: input.sessionId,
+    p_started_at: input.startedAt,
+    p_ended_at: input.endedAt,
+    p_location: input.location,
+    p_exercise_id: input.exerciseId,
+    p_weight_kg: input.weightKg,
+    p_reps: input.reps,
+    p_rir: input.rir,
+    p_is_unusual: input.isUnusual,
+  });
+  if (error || !data) return { ok: false, code: codeOf(error) };
+  return { ok: true, data: toSet(data as Record<string, unknown>) };
+}
+
+export async function updateSessionTime(
+  client: SupabaseClient,
+  sessionId: string,
+  startedAt: string,
+  endedAt: string,
+): Promise<Result<WorkoutSession>> {
+  const { data, error } = await client.rpc("update_workout_session_time", {
+    p_session_id: sessionId,
+    p_started_at: startedAt,
+    p_ended_at: endedAt,
+  });
+  if (error || !data) return { ok: false, code: codeOf(error) };
+  return { ok: true, data: data as WorkoutSession };
+}
+
+export async function deleteSession(client: SupabaseClient, sessionId: string): Promise<Result<{ deleted: boolean }>> {
+  const { data, error } = await client.rpc("delete_workout_session", { p_session_id: sessionId });
+  if (error) return { ok: false, code: codeOf(error) };
+  return { ok: true, data: { deleted: data === true } };
+}
+
+// 過去の記録の一覧（新しい順に pageSize 件ずつ）
+export type SessionListItem = {
+  id: string;
+  startedAt: string;
+  endedAt: string | null;
+  location: Location;
+  exerciseIds: string[]; // やった順
+  setCount: number;
+};
+
+// cursor＝前のページの最後の回（その回より前を読む）
+export async function listSessions(
+  client: SupabaseClient,
+  pageSize: number,
+  cursor: { startedAt: string; id: string } | null,
+): Promise<Result<{ items: SessionListItem[]; hasMore: boolean }>> {
   let q = client
-    .from("workout_sets")
-    .select(SET_WITH_SESSION_COLUMNS)
-    .eq("exercise_id", exerciseId)
-    .order("created_at", { ascending: false })
-    .limit(60);
-  if (currentSessionId) q = q.neq("session_id", currentSessionId);
+    .from("workout_sessions")
+    .select("id, started_at, ended_at, location, workout_sets(exercise_id, created_at)")
+    .order("started_at", { ascending: false })
+    .order("id", { ascending: false })
+    .limit(pageSize + 1);
+  if (cursor) {
+    // 日時は記号を含むので "" で囲む
+    const t = `"${cursor.startedAt}"`;
+    q = q.or(`started_at.lt.${t},and(started_at.eq.${t},id.lt.${cursor.id})`);
+  }
   const { data, error } = await q;
   if (error) return { ok: false, code: codeOf(error) };
-  const latest = groupPreviousSessions((data ?? []) as Record<string, unknown>[], 1)[exerciseId]?.[0];
-  return { ok: true, data: latest ? { startedAt: latest.startedAt, sets: latest.sets } : null };
+  const rows = (data ?? []) as Record<string, unknown>[];
+  const items = rows.slice(0, pageSize).map((row) => {
+    const sets = ((row.workout_sets ?? []) as { exercise_id: string; created_at: string }[])
+      .slice()
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+    return {
+      id: String(row.id),
+      startedAt: String(row.started_at),
+      endedAt: row.ended_at ? String(row.ended_at) : null,
+      location: row.location as Location,
+      exerciseIds: [...new Set(sets.map((s) => String(s.exercise_id)))],
+      setCount: sets.length,
+    };
+  });
+  return { ok: true, data: { items, hasMore: rows.length > pageSize } };
 }
 
 // ---------------------------------------------------------------------

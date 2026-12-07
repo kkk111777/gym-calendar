@@ -34,6 +34,12 @@ export function errorMessage(code: string): string {
     case "not_logged_in":
     case "forbidden":
       return "ログインが切れました。もう一度ログインしてください。";
+    case "session_open":
+      return "このトレーニングはまだ終えていません。今日の記録の画面で記録してください。";
+    case "future_time":
+      return "未来の日時は入れられません。日付と時刻を見直してください。";
+    case "bad_time":
+      return "日時を見直してください（終了は開始より後、長さは12時間まで）。";
     case "out_of_range":
       return "入れた値が範囲の外です。重さ・回数を見直してください。";
     case "bad_input":

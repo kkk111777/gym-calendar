@@ -10,8 +10,8 @@
 // * 保存に失敗しても、残りの行は消さない。値を変えずに送り直すと同じ番号で送るので二重にならない
 // * 保存したセットは、行ごとの「直す」「消す」ボタンで直せる（消す前に確認）
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Equipment, Location, PreviousSession, WorkoutSet } from "@/lib/records/workout";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import type { Equipment, Location, PreviousSession, Result, WorkoutSet } from "@/lib/records/workout";
 import { checkSetValues } from "@/lib/records/workout";
 import { EQUIPMENT_LABEL, WEIGHT_LABEL, errorMessage } from "@/lib/records/labels";
 import {
@@ -32,6 +32,17 @@ export type ExerciseItem = {
   forHome: boolean;
   isOwn: boolean;
   isFavorite: boolean;
+  archived?: boolean; // しまった種目（過去の記録の表示用。選ぶ一覧には出さない）
+};
+
+// 1セット分の保存に必要な値（どの回に・どう保存するかは、呼ぶ側が決める）
+export type SetValues = {
+  setId: string;
+  exerciseId: string;
+  weightKg: number;
+  reps: number;
+  rir: number | null;
+  isUnusual: boolean;
 };
 
 type SessionData = { id: string; startedAt: string; location: Location; sets: WorkoutSet[] };
@@ -51,16 +62,16 @@ export type RecordInitial = {
   newSessionId: string; // まだ始めていない回の番号（サーバーで作っておく）
 };
 
-type Previous = { status: "loading" } | { status: "error" } | { status: "ok"; startedAt: string | null; sets: WorkoutSet[] };
-type SaveStatus = { kind: "idle" } | { kind: "saving" } | { kind: "saved"; text: string } | { kind: "error"; text: string };
+export type Previous = { status: "loading" } | { status: "error" } | { status: "ok"; startedAt: string | null; sets: WorkoutSet[] };
+export type SaveStatus = { kind: "idle" } | { kind: "saving" } | { kind: "saved"; text: string } | { kind: "error"; text: string };
 
 const RIR_CHOICES = [0, 1, 2, 3, 4];
-const newId = () => crypto.randomUUID();
+export const newId = () => crypto.randomUUID();
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const kg = (n: number) => `${round2(n)}kg`;
-const bySetNumber = (a: WorkoutSet, b: WorkoutSet) => a.set_number - b.set_number;
+export const bySetNumber = (a: WorkoutSet, b: WorkoutSet) => a.set_number - b.set_number;
 
-function formatTime(iso: string, timeZone: string) {
+export function formatTime(iso: string, timeZone: string) {
   try {
     return new Intl.DateTimeFormat("ja-JP", { timeZone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
   } catch {
@@ -75,7 +86,7 @@ function rirText(rir: number | null) {
   return `（あと${rir === 4 ? "4回以上" : `${rir}回`}）`;
 }
 
-function setText(s: WorkoutSet) {
+export function setText(s: WorkoutSet) {
   return `${kg(s.weight_kg)} × ${s.reps}回${rirText(s.rir)}`;
 }
 
@@ -374,7 +385,8 @@ export function RecordApp({ initial }: { initial: RecordInitial }) {
           onRetryPrevious={() => loadPrevious(selected.id, true)}
           currentSets={sets.filter((s) => s.exercise_id === selected.id).sort(bySetNumber)}
           sessionId={session.id}
-          location={location}
+          sessionSetCount={sets.length}
+          save={(v) => saveSetAction({ ...v, sessionId: session.id, location })}
           timezone={tz}
           onSaved={onSaved}
           onUpdated={onUpdated}
@@ -413,7 +425,7 @@ export function RecordApp({ initial }: { initial: RecordInitial }) {
 // =====================================================================
 // 種目を選ぶ
 // =====================================================================
-function ExercisePicker({
+export function ExercisePicker({
   exercises,
   recentIds,
   location,
@@ -432,8 +444,9 @@ function ExercisePicker({
   // 自宅：自宅でもできる種目のうち、自重と、自宅にある器具を使うもの（器具の答えがまだなら全部）
   const usable = exercises.filter(
     (e) =>
-      location === "gym" ||
-      (e.forHome && (e.equipment === "bodyweight" || homeEquipment === null || homeEquipment.includes(e.equipment))),
+      !e.archived &&
+      (location === "gym" ||
+      (e.forHome && (e.equipment === "bodyweight" || homeEquipment === null || homeEquipment.includes(e.equipment)))),
   );
   const q = query.trim();
   const matched = q ? usable.filter((e) => e.name.includes(q) || EQUIPMENT_LABEL[e.equipment].includes(q)) : usable;
@@ -532,13 +545,14 @@ type Row = {
 
 const MAX_SETS = 10;
 
-function ExercisePanel({
+export function ExercisePanel({
   exercise,
   previous,
   onRetryPrevious,
   currentSets,
   sessionId,
-  location,
+  sessionSetCount,
+  save,
   timezone,
   onSaved,
   onUpdated,
@@ -550,7 +564,8 @@ function ExercisePanel({
   onRetryPrevious: () => void;
   currentSets: WorkoutSet[];
   sessionId: string;
-  location: Location;
+  sessionSetCount: number; // この回の全種目のセット数（最後の1つを消すときの注意に使う）
+  save: (v: SetValues) => Promise<Result<WorkoutSet>>;
   timezone: string;
   onSaved: (s: WorkoutSet) => void;
   onUpdated: (s: WorkoutSet) => void;
@@ -601,11 +616,8 @@ function ExercisePanel({
     setRows(makeRows(count));
   }
 
-  useEffect(() => {
-    if (status.kind !== "saved") return;
-    const t = setTimeout(() => setStatus({ kind: "idle" }), 3000);
-    return () => clearTimeout(t);
-  }, [status]);
+  // 今保存したセット（「✓ 保存済み」の印をつける。次に追加を始めるまで残す）
+  const [justSavedIds, setJustSavedIds] = useState<string[]>([]);
 
   function setCount(n: number) {
     if (!rows) return;
@@ -635,6 +647,7 @@ function ExercisePanel({
   async function saveAll() {
     if (saving || !rows || rows.length === 0 || firstProblem !== -1) return;
     setStatus({ kind: "saving" });
+    setJustSavedIds([]);
     let remaining = rows.map((r) => ({ ...r }));
     let savedCount = 0;
     while (remaining.length > 0) {
@@ -645,9 +658,10 @@ function ExercisePanel({
       const id = r.sentKey === null || r.sentKey === key ? r.id : newId();
       remaining[0] = { ...r, id, sentKey: key };
       try {
-        const res = await saveSetAction({ setId: id, sessionId, location, exerciseId: exercise.id, weightKg, reps, rir: r.rir, isUnusual: unusual });
+        const res = await save({ setId: id, exerciseId: exercise.id, weightKg, reps, rir: r.rir, isUnusual: unusual });
         if (!res.ok) throw new Error(res.code);
         onSaved(res.data);
+        setJustSavedIds((ids) => [...ids, res.data.id]);
         savedCount++;
         remaining = remaining.slice(1);
       } catch (e) {
@@ -663,7 +677,7 @@ function ExercisePanel({
     setUnusual(false);
     setRows(null);
     setOpen(false);
-    setStatus({ kind: "saved", text: `✓ ${savedCount}セットを保存しました` });
+    setStatus({ kind: "saved", text: `✓ ${exercise.name}を${savedCount}セット保存しました` });
   }
 
   return (
@@ -715,10 +729,10 @@ function ExercisePanel({
         </div>
       </div>
 
-      {/* 今回保存したセット：行ごとに「直す」「消す」 */}
+      {/* この回で記録したセット：行ごとに「直す」「消す」 */}
       {currentSets.length > 0 && (
         <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-zinc-900">
-          <h3 className="text-sm font-bold text-zinc-700 dark:text-zinc-200">今回保存したセット</h3>
+          <h3 className="text-sm font-bold text-zinc-700 dark:text-zinc-200">この回で記録したセット</h3>
           <ul className="mt-2 space-y-2">
             {currentSets.map((s, i) =>
               editingId === s.id ? (
@@ -726,12 +740,18 @@ function ExercisePanel({
                   <SetEditor set={s} index={i + 1} exercise={exercise} onDone={() => setEditingId(null)} onUpdated={onUpdated} />
                 </li>
               ) : (
-                <li key={s.id} className="rounded-lg border border-zinc-200 p-2 dark:border-zinc-700">
+                <li
+                  key={s.id}
+                  className={`rounded-lg border p-2 ${justSavedIds.includes(s.id) ? "border-emerald-500 bg-emerald-50 dark:border-emerald-600 dark:bg-emerald-950" : "border-zinc-200 dark:border-zinc-700"}`}
+                >
                   <div className="flex items-center gap-2">
                     <p className="flex-1 text-base text-zinc-900 dark:text-zinc-50">
                       <span className="mr-1 text-sm font-bold text-zinc-500">{i + 1}</span>
                       {setText(s)}
                       {s.is_unusual && <span className="ml-1 text-sm text-amber-600">いつもと違う</span>}
+                      {justSavedIds.includes(s.id) && (
+                        <span className="ml-2 whitespace-nowrap text-xs font-bold text-emerald-700 dark:text-emerald-400">✓ 保存済み</span>
+                      )}
                     </p>
                     <button
                       type="button"
@@ -757,6 +777,7 @@ function ExercisePanel({
                     <DeleteConfirm
                       set={s}
                       index={i + 1}
+                      lastInSession={sessionSetCount === 1}
                       onCancel={() => setDeletingId(null)}
                       onDeleted={(id, sessionDeleted) => {
                         setDeletingId(null);
@@ -779,6 +800,7 @@ function ExercisePanel({
             type="button"
             onClick={() => {
               setStatus({ kind: "idle" });
+              setJustSavedIds([]);
               setOpen(true);
             }}
             className="min-h-14 w-full rounded-xl border-2 border-emerald-600 px-4 text-base font-bold text-emerald-700 dark:text-emerald-400"
@@ -976,11 +998,13 @@ function SetEditor({
 function DeleteConfirm({
   set,
   index,
+  lastInSession,
   onCancel,
   onDeleted,
 }: {
   set: WorkoutSet;
   index: number;
+  lastInSession: boolean;
   onCancel: () => void;
   onDeleted: (id: string, sessionDeleted: boolean) => void;
 }) {
@@ -1004,6 +1028,11 @@ function DeleteConfirm({
       <p className="text-sm font-bold text-red-800 dark:text-red-200">
         {index}セット目（{setText(set)}）を消しますか？元には戻せません。
       </p>
+      {lastInSession && (
+        <p className="mt-1 text-sm font-bold text-red-800 dark:text-red-200">
+          ⚠ このトレーニングに残っている最後のセットです。消すと、このトレーニング（回）の記録も一緒に消えます。
+        </p>
+      )}
       <div className="mt-2 grid grid-cols-2 gap-2">
         <button type="button" onClick={remove} disabled={saving} className="min-h-12 rounded-lg bg-red-600 font-bold text-white disabled:opacity-50">
           {saving ? "消しています…" : "消す"}
@@ -1094,7 +1123,7 @@ function Stepper({
 // =====================================================================
 // 今日の記録：この回で保存した種目とセットを全部出す
 // =====================================================================
-function SessionSummary({
+export function SessionSummary({
   title,
   sets,
   exerciseMap,
@@ -1199,7 +1228,12 @@ function UnusualToggle({ value, onChange, disabled }: { value: boolean; onChange
 function SaveStatusLine({ status }: { status: SaveStatus }) {
   return (
     <div aria-live="polite" className="text-center text-sm">
-      {status.kind === "saved" && <p className="font-bold text-emerald-700 dark:text-emerald-400">{status.text}</p>}
+      {status.kind === "saved" && (
+        <div role="status" className="rounded-lg border-2 border-emerald-500 bg-emerald-50 p-3 text-left dark:border-emerald-600 dark:bg-emerald-950">
+          <p className="text-base font-bold text-emerald-800 dark:text-emerald-200">{status.text}</p>
+          <p className="mt-1 text-xs text-emerald-900 dark:text-emerald-100">上の「この回で記録したセット」に緑の印で入っています。</p>
+        </div>
+      )}
       {status.kind === "error" && (
         <div role="alert" className="rounded-lg bg-red-50 p-3 text-left text-red-700 dark:bg-red-950 dark:text-red-200">
           <p>{status.text}</p>
@@ -1234,7 +1268,7 @@ function EndTraining({ busy, onEnd }: { busy: boolean; onEnd: () => void }) {
   );
 }
 
-function BigButton({ onClick, disabled, children }: { onClick: () => void; disabled?: boolean; children: ReactNode }) {
+export function BigButton({ onClick, disabled, children }: { onClick: () => void; disabled?: boolean; children: ReactNode }) {
   return (
     <button type="button" onClick={onClick} disabled={disabled} className="min-h-14 w-full rounded-xl bg-emerald-600 px-4 text-base font-bold text-white disabled:opacity-50">
       {children}
@@ -1242,7 +1276,7 @@ function BigButton({ onClick, disabled, children }: { onClick: () => void; disab
   );
 }
 
-function Notice({ text, onClose }: { text: string; onClose: () => void }) {
+export function Notice({ text, onClose }: { text: string; onClose: () => void }) {
   return (
     <div role="status" className="flex items-start gap-2 rounded-xl bg-sky-50 p-3 text-sm text-sky-900 dark:bg-sky-950 dark:text-sky-100">
       <p className="flex-1">{text}</p>
@@ -1253,7 +1287,7 @@ function Notice({ text, onClose }: { text: string; onClose: () => void }) {
   );
 }
 
-function TopError({ text }: { text: string | null }) {
+export function TopError({ text }: { text: string | null }) {
   if (!text) return null;
   return (
     <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-200">

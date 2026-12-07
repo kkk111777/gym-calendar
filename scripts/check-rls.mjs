@@ -1,6 +1,7 @@
 // フェーズ1 手順7・8・9-1：本物のSupabaseで、RLS（守りの設定）が効いているかを2つのアカウントで確かめる。
 // 手順8で、共通の37種目・器具・自分だけの刻み（exercise_preferences）の確認を足した。
 // 手順9-1で、記録画面の保存・直す・消す・終える・再開・お気に入りの確認を足した。
+// 手順9-2で、過去の記録（過去の日付で作る・足す・日時を変える・回を消す・一覧・前回の並び）の確認を足した。
 //
 // 使い方（gym-calendar フォルダで）：
 //   node --env-file=.env.local --env-file=.env.test.local scripts/check-rls.mjs
@@ -17,7 +18,19 @@
 
 import { createClient } from "@supabase/supabase-js";
 // 記録画面と同じ部品で確かめる（Node.js が TypeScript の型を取り除いて読む）
-import { closeSession, deleteSet, getPreviousSets, reopenSession, saveSet, setFavorite, updateSet } from "../src/lib/records/workout.ts";
+import {
+  closeSession,
+  deleteSession,
+  deleteSet,
+  getPreviousSets,
+  listSessions,
+  reopenSession,
+  savePastSet,
+  saveSet,
+  setFavorite,
+  updateSessionTime,
+  updateSet,
+} from "../src/lib/records/workout.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -72,6 +85,7 @@ const tag = `RLSテスト_${Date.now()}`;
 const made = {}; // アカウント1が作ったもの（後で消す）
 let u2SessionId = null;
 let u2Condition = null;
+const pastSessions = []; // アカウント1が作った過去の回（後で消す）
 
 async function main() {
   const u1 = await signIn(c1, 1);
@@ -276,6 +290,74 @@ async function main() {
   check(dB?.ok && dB.data.sessionDeleted && condLeft.data?.length === 1 && condLeft.data[0].session_id === null, "空の回を消しても、その回の体調の記録は残る");
   check((await c1.from("workout_sets").select("id").eq("session_id", made.session)).data?.length === 3, "アカウント1のセットは消えていない");
 
+  console.log("\n[8-2] 過去の記録（手順9-2）");
+  // 実際の記録とまざらないよう、2000年の日付を使う
+  const P = crypto.randomUUID();
+  pastSessions.push(P);
+  const pStart = "2000-01-05T01:00:00.000Z";
+  const pEnd = "2000-01-05T02:00:00.000Z";
+  const past = (client, setId, sessionId, startedAt = null, endedAt = null, weightKg = 30) =>
+    savePastSet(client, { setId, sessionId, startedAt, endedAt, location: "gym", exerciseId: COMMON_BENCH, weightKg, reps: 10, rir: null, isUnusual: false });
+  const ps1 = crypto.randomUUID();
+  const pr1 = await past(c1, ps1, P, pStart, pEnd);
+  check(pr1.ok && pr1.data.set_number === 1, "過去の日付で回を作って、セットを保存できる", pr1.ok ? "" : pr1.code);
+  const pr1again = await past(c1, ps1, P, pStart, pEnd, 99);
+  check(pr1again.ok && pr1again.data.id === ps1 && pr1again.data.weight_kg === 30, "同じ番号で送り直しても1件のまま");
+  check((await c1.from("workout_sessions").select("id").eq("id", P)).data?.length === 1, "過去の回は1つだけ");
+  const pr2 = await past(c1, crypto.randomUUID(), P);
+  check(pr2.ok && pr2.data.set_number === 2, "過去の回にセットを足せる（番号は続き）");
+  const pr3 = await savePastSet(c1, { setId: crypto.randomUUID(), sessionId: P, startedAt: null, endedAt: null, location: "gym", exerciseId: COMMON_SQUAT, weightKg: 40, reps: 8, rir: 2, isUnusual: false });
+  check(pr3.ok && pr3.data.set_number === 1, "過去の回に別の種目を足せる");
+  check((await past(c1, crypto.randomUUID(), crypto.randomUUID(), "2999-01-01T00:00:00Z", "2999-01-01T01:00:00Z")).code === "future_time", "未来の日付では作れない");
+  check((await past(c1, crypto.randomUUID(), crypto.randomUUID(), pEnd, pStart)).code === "bad_time", "終了が開始より前では作れない");
+  check((await past(c1, crypto.randomUUID(), made.session)).code === "session_open", "終えていない回には、過去の記録の画面から足せない");
+  check((await updateSessionTime(c1, made.session, pStart, pEnd)).code === "session_open", "終えていない回の日時は変えられない");
+
+  // 他人
+  check((await past(c2, crypto.randomUUID(), P, pStart, pEnd)).code === "session_not_found", "アカウント2：他人の過去の回に足せない");
+  check(!(await updateSessionTime(c2, P, "2000-01-03T01:00:00Z", "2000-01-03T02:00:00Z")).ok, "アカウント2：他人の回の日時を変えられない");
+  const del2 = await deleteSession(c2, P);
+  check(del2.ok && del2.data.deleted === false, "アカウント2：他人の回を消せない");
+  check((await c1.from("workout_sets").select("id").eq("session_id", P)).data?.length === 3, "アカウント1の過去の回はそのまま");
+
+  // 一覧（2000-01-06 より前＝テストの回が先頭）
+  const cursor = { startedAt: "2000-01-06T00:00:00.000Z", id: "ffffffff-ffff-4fff-bfff-ffffffffffff" };
+  const l1 = await listSessions(c1, 20, cursor);
+  check(l1.ok && l1.data.items[0]?.id === P && l1.data.items[0].setCount === 3 && l1.data.items[0].exerciseIds.length === 2, "一覧に過去の回が出る（種目数・セット数）");
+  const l2 = await listSessions(c2, 20, cursor);
+  check(l2.ok && !l2.data.items.some((x) => x.id === P), "アカウント2の一覧にアカウント1の回は出ない");
+
+  // 「前回」は回の日時の順（2000年の回を後から保存しても、今日の回が前回）
+  const pv = await getPreviousSets(c1, COMMON_BENCH, null);
+  check(pv.ok && pv.data && pv.data.sets.every((x) => x.session_id === made.session), "前回は回の日時で決まる（後から足した昔の回は前回にならない）");
+  const pvBefore = await getPreviousSets(c1, COMMON_BENCH, null, "2000-01-05T12:00:00Z");
+  check(pvBefore.ok && pvBefore.data?.sets.length === 2 && pvBefore.data.sets.every((x) => x.session_id === P), "その日より前の前回を出せる");
+  const pv2 = await getPreviousSets(c2, COMMON_BENCH, null, "2000-01-05T12:00:00Z");
+  check(pv2.ok && pv2.data === null, "アカウント2の前回にアカウント1の過去の回は出ない");
+
+  // 日時を変える
+  const mv = await updateSessionTime(c1, P, "2000-01-04T01:00:00.000Z", "2000-01-04T02:30:00.000Z");
+  check(mv.ok && new Date(mv.data.started_at).toISOString() === "2000-01-04T01:00:00.000Z", "過去の回の日時を変えられる");
+  const soon = (h) => new Date(Date.now() + h * 3600e3).toISOString();
+  check((await updateSessionTime(c1, P, soon(-1), soon(1))).code === "future_time", "未来の日時には変えられない");
+
+  // 最後のセットを消すと回も消える
+  const P2 = crypto.randomUUID();
+  pastSessions.push(P2);
+  const one = await past(c1, crypto.randomUUID(), P2, "2000-01-02T01:00:00Z", "2000-01-02T02:00:00Z");
+  const dOne = one.ok ? await deleteSet(c1, one.data.id) : null;
+  check(dOne?.ok && dOne.data.sessionDeleted === true, "過去の回の最後のセットを消すと、回も消える");
+
+  // 回をまるごと消す
+  const dP = await deleteSession(c1, P);
+  check(dP.ok && dP.data.deleted === true, "過去の回をまるごと消せる");
+  check((await c1.from("workout_sets").select("id").eq("session_id", P)).data?.length === 0, "消した回のセットも消えている");
+
+  // ログインしていない人
+  check(!!(await anon.rpc("recent_workout_sets", { p_limit: 10 })).error, "未ログイン：最近のセットを読めない");
+  check(!!(await anon.rpc("delete_workout_session", { p_session_id: made.session })).error, "未ログイン：回を消せない");
+  check(!!(await anon.rpc("update_workout_session_time", { p_session_id: made.session, p_started_at: pStart, p_ended_at: pEnd })).error, "未ログイン：日時を変えられない");
+
   console.log("\n[9] アカウント1の記録が無事か");
   const checks = [
     ["exercises", made.exercise, (r) => r.name === tag && r.equipment === "dumbbell" && r.archived_at === null],
@@ -303,6 +385,11 @@ async function cleanup() {
     await c1.from("exercise_preferences").delete().eq("exercise_id", COMMON_BENCH);
     const left = await c1.from("exercise_preferences").select("exercise_id").eq("exercise_id", COMMON_BENCH);
     check(left.data?.length === 0, "exercise_preferences：消した");
+  }
+  for (const sid of pastSessions) await c1.from("workout_sessions").delete().eq("id", sid);
+  if (pastSessions.length) {
+    const left = await c1.from("workout_sessions").select("id").in("id", pastSessions);
+    check(left.data?.length === 0, "過去の回（テスト用）：消した");
   }
   const order = [
     [c1, "workout_sets", made.set],
