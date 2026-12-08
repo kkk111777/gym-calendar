@@ -36,9 +36,14 @@ export default function RecordPage() {
           <Link href="/" className="text-sm font-bold text-emerald-600">
             Gym Calendar <span className="font-normal text-zinc-500">（テスト版）</span>
           </Link>
-          <Link href="/history" className="inline-flex min-h-11 items-center text-sm font-bold text-emerald-700 dark:text-emerald-400">
-            過去の記録 →
-          </Link>
+          <span className="flex gap-3">
+            <Link href="/body" className="inline-flex min-h-11 items-center text-sm font-bold text-emerald-700 dark:text-emerald-400">
+              体重
+            </Link>
+            <Link href="/history" className="inline-flex min-h-11 items-center text-sm font-bold text-emerald-700 dark:text-emerald-400">
+              過去の記録 →
+            </Link>
+          </span>
         </header>
         <Suspense fallback={<p className="py-10 text-center text-zinc-500">読み込み中…</p>}>
           <RecordLoader />

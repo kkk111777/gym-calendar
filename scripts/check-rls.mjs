@@ -2,6 +2,7 @@
 // 手順8で、共通の37種目・器具・自分だけの刻み（exercise_preferences）の確認を足した。
 // 手順9-1で、記録画面の保存・直す・消す・終える・再開・お気に入りの確認を足した。
 // 手順9-2で、過去の記録（過去の日付で作る・足す・日時を変える・回を消す・一覧・前回の並び）の確認を足した。
+// 手順9-3で、体重・体組成（身長・生年月・性別、1日1件の更新、筋肉の指標）の確認を足した。
 //
 // 使い方（gym-calendar フォルダで）：
 //   node --env-file=.env.local --env-file=.env.test.local scripts/check-rls.mjs
@@ -31,6 +32,7 @@ import {
   updateSessionTime,
   updateSet,
 } from "../src/lib/records/workout.ts";
+import { deleteBodyRecord, saveBodyRecord, updateBodyProfile } from "../src/lib/body/data.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -86,6 +88,7 @@ const made = {}; // アカウント1が作ったもの（後で消す）
 let u2SessionId = null;
 let u2Condition = null;
 const pastSessions = []; // アカウント1が作った過去の回（後で消す）
+const body = { day: "2000-02-01", profiles: {} }; // 手順9-3のテスト用（後で消す・元に戻す）
 
 async function main() {
   const u1 = await signIn(c1, 1);
@@ -358,6 +361,77 @@ async function main() {
   check(!!(await anon.rpc("delete_workout_session", { p_session_id: made.session })).error, "未ログイン：回を消せない");
   check(!!(await anon.rpc("update_workout_session_time", { p_session_id: made.session, p_started_at: pStart, p_ended_at: pEnd })).error, "未ログイン：日時を変えられない");
 
+  console.log("\n[10] 体重・体組成（手順9-3）");
+  {
+  body.u1 = u1;
+  body.u2 = u2;
+  for (const [n, c, uid] of [[1, c1, u1], [2, c2, u2]]) {
+    const p = await c.from("profiles").select("height_cm, birth_month, sex").eq("id", uid).single();
+    if (p.error) throw new Error(`アカウント${n}の設定を読めません`);
+    body.profiles[n] = p.data;
+  }
+  check((await updateBodyProfile(c1, u1, { heightCm: 170, birthMonth: "1990-05-01", sex: "male" })).ok, "自分の身長・生年月・性別を保存できる");
+  check(!(await updateBodyProfile(c2, u1, { heightCm: 150, birthMonth: "1980-01-01", sex: "female" })).ok, "アカウント2：他人の身長・生年月・性別を直せない");
+  check(blocked(await c2.from("profiles").select("height_cm, birth_month, sex").eq("id", u1)), "アカウント2：他人の身長・生年月・性別を見られない");
+  check(blocked(await anon.from("profiles").select("height_cm, sex")), "未ログイン：身長・性別を見られない");
+  const bp1 = await c1.from("profiles").select("height_cm, birth_month, sex").eq("id", u1).single();
+  check(Number(bp1.data?.height_cm) === 170 && bp1.data?.birth_month === "1990-05-01" && bp1.data?.sex === "male", "保存した設定が読める（アカウント2が直そうとしても変わらない）");
+
+  const b1 = await saveBodyRecord(c1, body.day, {
+    weight_kg: 70,
+    body_fat_pct: 20,
+    height_cm: 170,
+    device_maker: "tanita",
+    device_model: "TEST",
+    muscles: { smi: { value: 8.5 }, muscle_mass_kg: { value: 52, scale_verdict: "normal" } },
+  });
+  check(b1.ok && b1.data.muscles.length === 2, "体重・体脂肪率・身長・機器・筋肉の指標2つを1回で保存できる", b1.ok ? "" : b1.code);
+  if (!b1.ok) throw new Error("体重を保存できませんでした（SQLを実行したか確かめてください）");
+  body.u1Id = b1.data.id;
+  const b2 = await saveBodyRecord(c1, body.day, { body_fat_pct: 19.5 });
+  check(
+    b2.ok && b2.data.id === b1.data.id && b2.data.weightKg === 70 && b2.data.bodyFatPct === 19.5 && b2.data.heightCm === 170 && b2.data.muscles.length === 2,
+    "同じ日にもう一度：送った項目だけ変わり、ほかは残る（1日1件のまま）",
+  );
+  const b3 = await saveBodyRecord(c1, body.day, { muscles: { smi: null }, device_model: null });
+  check(
+    b3.ok && b3.data.muscles.map((m) => m.kind).join() === "muscle_mass_kg" && b3.data.deviceModel === null && b3.data.deviceMaker === "tanita",
+    "null を送った項目だけ消える（SMIと機種名）",
+  );
+  check((await saveBodyRecord(c1, "2999-01-01", { weight_kg: 60 })).code === "future_date", "未来の日付は保存できない");
+  check((await saveBodyRecord(c1, "2000-02-02", { body_fat_pct: 20 })).code === "weight_required", "新しい日は体重がないと保存できない");
+  check((await saveBodyRecord(c1, body.day, { muscles: { muscle_mass_kg: { value: 75 } } })).code === "muscle_over_weight", "筋肉量が体重以上は保存できない");
+  const cnt = await c1.from("body_weights").select("id").eq("measured_on", body.day);
+  check(cnt.data?.length === 1, "その日の記録は1件だけ");
+
+  const mv = (await c1.from("body_muscle_values").select("id").eq("body_weight_id", body.u1Id)).data?.[0]?.id;
+  check(!!mv, "筋肉の値が読める（自分）");
+  check(blocked(await c2.from("body_muscle_values").select("*").eq("id", mv)), "アカウント2：他人の筋肉の値を見られない");
+  check(blocked(await c2.from("body_weights").select("*").eq("id", body.u1Id)), "アカウント2：他人の体重を見られない");
+  check(blocked(await c2.from("body_muscle_values").update({ value: 10 }).eq("id", mv).select("id")), "アカウント2：他人の筋肉の値を直せない");
+  check(blocked(await c2.from("body_muscle_values").delete().eq("id", mv).select("id")), "アカウント2：他人の筋肉の値を消せない");
+  check(!!(await c2.from("body_muscle_values").insert({ body_weight_id: body.u1Id, kind: "smi", value: 8 })).error, "アカウント2：他人の測定に筋肉の値を足せない");
+  check(
+    !!(await c2.from("body_muscle_values").insert({ user_id: u1, body_weight_id: body.u1Id, kind: "smi", value: 8 })).error,
+    "アカウント2：持ち主を偽っても足せない",
+  );
+  const d2 = await deleteBodyRecord(c2, body.u1Id);
+  check(!d2.ok || !d2.data.deleted, "アカウント2：他人の測定を消せない");
+  const o2 = await saveBodyRecord(c2, body.day, { weight_kg: 55 });
+  body.u2Id = o2.ok ? o2.data.id : null;
+  check(o2.ok && o2.data.id !== body.u1Id, "アカウント2が同じ日に保存しても、自分の記録が別にできるだけ");
+  const still = await c1.from("body_weights").select("weight_kg").eq("id", body.u1Id).single();
+  check(Number(still.data?.weight_kg) === 70, "アカウント1の記録は変わっていない");
+  check(blocked(await anon.from("body_muscle_values").select("*")), "未ログイン：筋肉の値を見られない");
+  check(!!(await anon.rpc("save_body_record", { p_measured_on: body.day, p_patch: { weight_kg: 60 } })).error, "未ログイン：保存できない");
+  check(!!(await anon.from("body_muscle_values").insert({ body_weight_id: body.u1Id, kind: "smi", value: 8 })).error, "未ログイン：筋肉の値を足せない");
+
+  const del = await deleteBodyRecord(c1, body.u1Id);
+  const leftM = await c1.from("body_muscle_values").select("id").eq("body_weight_id", body.u1Id);
+  check(del.ok && del.data.deleted && leftM.data?.length === 0, "自分の測定を消すと、その日の筋肉の値も消える");
+  if (del.ok && del.data.deleted) body.u1Id = null;
+  }
+
   console.log("\n[9] アカウント1の記録が無事か");
   const checks = [
     ["exercises", made.exercise, (r) => r.name === tag && r.equipment === "dumbbell" && r.archived_at === null],
@@ -405,6 +479,22 @@ async function cleanup() {
     await client.from(table).delete().eq("id", rowId);
     const left = await client.from(table).select("id").eq("id", rowId);
     check(left.data?.length === 0, `${table}：消した`);
+  }
+  // 手順9-3：テスト用の測定を消し、設定を元に戻す
+  for (const [n, c, uid] of [[1, c1, body.u1], [2, c2, body.u2]]) {
+    if (!uid) continue;
+    await c.from("body_weights").delete().in("measured_on", [body.day, "2000-02-02"]);
+    const left = await c.from("body_weights").select("id").in("measured_on", [body.day, "2000-02-02"]);
+    check(left.data?.length === 0, `body_weights（体組成テスト・アカウント${n}）：消した`);
+    const p = body.profiles[n];
+    if (p) {
+      await c.from("profiles").update({ height_cm: p.height_cm, birth_month: p.birth_month, sex: p.sex }).eq("id", uid);
+      const now = await c.from("profiles").select("height_cm, birth_month, sex").eq("id", uid).single();
+      check(
+        now.data?.height_cm === p.height_cm && now.data?.birth_month === p.birth_month && now.data?.sex === p.sex,
+        `profiles（アカウント${n}）：設定を元に戻した`,
+      );
+    }
   }
   // 念のため、名前に印が付いたものも探す
   const strayEx = await c1.from("exercises").select("id").like("name", `${tag}%`);
