@@ -3,6 +3,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { Suspense } from "react";
+import { fetchLastSleep } from "@/lib/condition/data";
 import { createClient } from "@/lib/supabase/server";
 import {
   closeSession,
@@ -40,6 +41,9 @@ export default function RecordPage() {
             <Link href="/body" className="inline-flex min-h-11 items-center text-sm font-bold text-emerald-700 dark:text-emerald-400">
               体重
             </Link>
+            <Link href="/condition" className="inline-flex min-h-11 items-center text-sm font-bold text-emerald-700 dark:text-emerald-400">
+              体調
+            </Link>
             <Link href="/history" className="inline-flex min-h-11 items-center text-sm font-bold text-emerald-700 dark:text-emerald-400">
               過去の記録 →
             </Link>
@@ -59,7 +63,7 @@ async function RecordLoader() {
   const { data: auth } = await supabase.auth.getClaims();
   if (!auth?.claims) redirect("/login");
 
-  const [profile, settings, exercises, prefs, recent, latest] = await Promise.all([
+  const [profile, settings, exercises, prefs, recent, latest, lastSleep] = await Promise.all([
     supabase.from("profiles").select("timezone").maybeSingle(),
     supabase.from("user_settings").select("location, home_equipment").maybeSingle(),
     supabase
@@ -78,9 +82,11 @@ async function RecordLoader() {
       .order("started_at", { ascending: false })
       .limit(1)
       .maybeSingle(),
+    // 前回の睡眠（終えたあとの体調の入力欄に使う）
+    fetchLastSleep(supabase),
   ]);
 
-  const loadError = [profile, settings, exercises, prefs, latest].find((r) => r.error) || !recent.ok;
+  const loadError = [profile, settings, exercises, prefs, latest].find((r) => r.error) || !recent.ok || !lastSleep.ok;
   if (loadError) {
     return (
       <p role="alert" className="mt-6 rounded-lg bg-red-50 p-4 text-sm text-red-700 dark:bg-red-950 dark:text-red-200">
@@ -155,6 +161,7 @@ async function RecordLoader() {
     reopenable,
     autoClosedStartedAt,
     newSessionId: crypto.randomUUID(),
+    lastSleepHours: lastSleep.ok ? lastSleep.data : null,
   };
 
   return <RecordApp initial={initial} />;

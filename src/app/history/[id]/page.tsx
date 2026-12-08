@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
+import { fetchConditionForSession, fetchLastSleep } from "@/lib/condition/data";
 import { createClient } from "@/lib/supabase/server";
 import { fetchRecentSets, groupPreviousSessions, isUuid, toSet, type Location } from "@/lib/records/workout";
 import { loadCommon } from "../load";
@@ -43,8 +44,12 @@ async function PastSessionLoader({ params }: { params: Promise<{ id: string }> }
   if (session.data.ended_at === null) redirect("/record");
 
   const s = session.data;
-  const recent = await fetchRecentSets(supabase, { limit: HISTORY_ROWS, before: String(s.started_at), excludeSessionId: id });
-  if (!recent.ok) return <LoadError />;
+  const [recent, condition, lastSleep] = await Promise.all([
+    fetchRecentSets(supabase, { limit: HISTORY_ROWS, before: String(s.started_at), excludeSessionId: id }),
+    fetchConditionForSession(supabase, id),
+    fetchLastSleep(supabase),
+  ]);
+  if (!recent.ok || !condition.ok || !lastSleep.ok) return <LoadError />;
 
   const sets = ((s.workout_sets ?? []) as Record<string, unknown>[])
     .map((r) => toSet(r))
@@ -64,6 +69,8 @@ async function PastSessionLoader({ params }: { params: Promise<{ id: string }> }
         newSessionId: crypto.randomUUID(),
         previousByExercise: groupPreviousSessions(recent.data, 1),
         previousComplete: recent.data.length < HISTORY_ROWS,
+        condition: condition.data,
+        lastSleepHours: lastSleep.data,
       }}
     />
   );

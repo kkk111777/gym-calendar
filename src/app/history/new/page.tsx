@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
+import { fetchLastSleep } from "@/lib/condition/data";
 import { createClient } from "@/lib/supabase/server";
 import { loadCommon } from "../load";
 import { PastSessionApp } from "../past-session-app";
@@ -21,8 +22,8 @@ async function NewPastSessionLoader() {
   const supabase = await createClient();
   const { data: auth } = await supabase.auth.getClaims();
   if (!auth?.claims) redirect("/login");
-  const common = await loadCommon(supabase);
-  if (!common) return <LoadError />;
+  const [common, lastSleep] = await Promise.all([loadCommon(supabase), fetchLastSleep(supabase)]);
+  if (!common || !lastSleep.ok) return <LoadError />;
   return (
     <PastSessionApp
       initial={{
@@ -32,6 +33,8 @@ async function NewPastSessionLoader() {
         newSessionId: crypto.randomUUID(),
         previousByExercise: {},
         previousComplete: false,
+        condition: null,
+        lastSleepHours: lastSleep.data,
       }}
     />
   );

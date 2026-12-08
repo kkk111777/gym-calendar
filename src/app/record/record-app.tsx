@@ -14,6 +14,8 @@ import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Equipment, Location, PreviousSession, Result, WorkoutSet } from "@/lib/records/workout";
 import { checkSetValues } from "@/lib/records/workout";
 import { EQUIPMENT_LABEL, WEIGHT_LABEL, errorMessage } from "@/lib/records/labels";
+import type { ConditionLog } from "@/lib/condition/data";
+import { ConditionForm } from "../condition/condition-form";
 import {
   closeSessionAction,
   deleteSetAction,
@@ -60,6 +62,7 @@ export type RecordInitial = {
   reopenable: SessionData | null;
   autoClosedStartedAt: string | null;
   newSessionId: string; // まだ始めていない回の番号（サーバーで作っておく）
+  lastSleepHours: number | null; // 前回の睡眠（体調の入力欄の初めの値）
 };
 
 export type Previous = { status: "loading" } | { status: "error" } | { status: "ok"; startedAt: string | null; sets: WorkoutSet[] };
@@ -117,6 +120,9 @@ export function RecordApp({ initial }: { initial: RecordInitial }) {
   const preloadUsable = useRef(true);
   const [busy, setBusy] = useState(false);
   const [topError, setTopError] = useState<string | null>(null);
+  const [sleepHint, setSleepHint] = useState<number | null>(initial.lastSleepHours);
+  // この画面で保存したジムの後の体調（再開してもう一度終えたとき、その値から始める）
+  const [afterLog, setAfterLog] = useState<ConditionLog | null>(null);
 
   const exerciseMap = useMemo(() => new Map(exercises.map((e) => [e.id, e])), [exercises]);
   const selected = selectedId ? exerciseMap.get(selectedId) ?? null : null;
@@ -307,6 +313,19 @@ export function RecordApp({ initial }: { initial: RecordInitial }) {
         </p>
         <div className="mt-4 text-left">
           <SessionSummary title="記録した内容" sets={sets} exerciseMap={exerciseMap} />
+        </div>
+        <div className="mt-4">
+          <ConditionForm
+            key={session.id}
+            title="ジムの後の体調（任意）"
+            target={{ kind: "post_workout", sessionId: session.id }}
+            existing={afterLog?.sessionId === session.id ? afterLog : null}
+            defaultSleep={sleepHint}
+            onSaved={(log) => {
+              setAfterLog(log);
+              setSleepHint(log.sleepHours ?? sleepHint);
+            }}
+          />
         </div>
         <TopError text={topError} />
         <div className="mt-5 flex flex-col gap-3">

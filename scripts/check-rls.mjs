@@ -3,6 +3,7 @@
 // 手順9-1で、記録画面の保存・直す・消す・終える・再開・お気に入りの確認を足した。
 // 手順9-2で、過去の記録（過去の日付で作る・足す・日時を変える・回を消す・一覧・前回の並び）の確認を足した。
 // 手順9-3で、体重・体組成（身長・生年月・性別、1日1件の更新、筋肉の指標）の確認を足した。
+// 手順9-4で、体調（前日チェック1日1つ・上書きの許し・ジムの後は自分の終えた回だけ）の確認を足した。
 //
 // 使い方（gym-calendar フォルダで）：
 //   node --env-file=.env.local --env-file=.env.test.local scripts/check-rls.mjs
@@ -33,6 +34,7 @@ import {
   updateSet,
 } from "../src/lib/records/workout.ts";
 import { deleteBodyRecord, saveBodyRecord, updateBodyProfile } from "../src/lib/body/data.ts";
+import { deleteConditionLog, fetchConditionLogs, fetchLastSleep, saveConditionLog } from "../src/lib/condition/data.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -89,6 +91,7 @@ let u2SessionId = null;
 let u2Condition = null;
 const pastSessions = []; // アカウント1が作った過去の回（後で消す）
 const body = { day: "2000-02-01", profiles: {} }; // 手順9-3のテスト用（後で消す・元に戻す）
+const condIds = { c1: [], c2: [] }; // 手順9-4のテストで作った体調（後で消す）
 
 async function main() {
   const u1 = await signIn(c1, 1);
@@ -432,6 +435,64 @@ async function main() {
   if (del.ok && del.data.deleted) body.u1Id = null;
   }
 
+  console.log("\n[11] 体調（手順9-4）");
+  {
+  const DAY = "2000-03-01";
+  // ジムの後をつけるための、終えた回（2000年）
+  const S = crypto.randomUUID();
+  const ins = await c1.from("workout_sessions").insert({ id: S, location: "gym", started_at: "2000-03-01T01:00:00Z", ended_at: "2000-03-01T02:00:00Z", memo: tag });
+  if (ins.error) throw new Error("体調テスト用の回を作れません");
+  pastSessions.push(S);
+
+  const d1 = await saveConditionLog(c1, { kind: "day_before", logDate: DAY }, { sleepHours: 7, fatigue: 2, soreness: null }, false);
+  check(d1.ok && d1.data.logDate === DAY && d1.data.sleepHours === 7, "前日チェックを保存できる", d1.ok ? "" : d1.code);
+  if (!d1.ok) throw new Error("体調を保存できませんでした（SQLを実行したか確かめてください）");
+  condIds.c1.push(d1.data.id);
+  check((await saveConditionLog(c1, { kind: "day_before", logDate: DAY }, { sleepHours: 6, fatigue: null, soreness: null }, false)).code === "already_exists", "同じ日に許しなしで保存→「もう記録がある」で止まる");
+  const d2 = await saveConditionLog(c1, { kind: "day_before", logDate: DAY }, { sleepHours: 6.5, fatigue: 4, soreness: 3 }, true);
+  check(d2.ok && d2.data.id === d1.data.id && d2.data.sleepHours === 6.5 && d2.data.fatigue === 4 && d2.data.soreness === 3, "許しつきで上書き（同じ記録が変わる）");
+  check((await c1.from("condition_logs").select("id").eq("kind", "day_before").eq("log_date", DAY)).data?.length === 1, "その日の前日チェックは1つだけ");
+  check((await saveConditionLog(c1, { kind: "day_before", logDate: "2999-01-01" }, { sleepHours: 7, fatigue: null, soreness: null }, false)).code === "future_date", "未来の日付は保存できない");
+  check((await saveConditionLog(c1, { kind: "day_before", logDate: "2000-03-02" }, { sleepHours: null, fatigue: null, soreness: null }, false)).code === "empty_condition", "何も入っていないと保存できない");
+  check(!(await saveConditionLog(c1, { kind: "day_before", logDate: "2000-03-02" }, { sleepHours: 6.3, fatigue: null, soreness: null }, false)).ok, "睡眠は0.5時間きざみ");
+
+  const p1 = await saveConditionLog(c1, { kind: "post_workout", sessionId: S }, { sleepHours: null, fatigue: 3, soreness: 2 }, false);
+  check(p1.ok && p1.data.sessionId === S && p1.data.logDate === null && p1.data.sessionStartedAt !== null, "ジムの後を、終えた回に保存できる", p1.ok ? "" : p1.code);
+  if (p1.ok) condIds.c1.push(p1.data.id);
+  check((await saveConditionLog(c1, { kind: "post_workout", sessionId: S }, { sleepHours: null, fatigue: 5, soreness: null }, false)).code === "already_exists", "同じ回にもう一度（許しなし）→止まる");
+  const p2 = await saveConditionLog(c1, { kind: "post_workout", sessionId: S }, { sleepHours: 8, fatigue: 5, soreness: null }, true);
+  check(p2.ok && p1.ok && p2.data.id === p1.data.id && p2.data.fatigue === 5 && p2.data.soreness === null, "同じ回に許しつきで上書き");
+
+  // アカウント2
+  check(blocked(await c2.from("condition_logs").select("*").eq("id", d1.data.id)), "アカウント2：他人の体調を見られない");
+  check(blocked(await c2.from("condition_logs").update({ fatigue: 1 }).eq("id", d1.data.id).select("id")), "アカウント2：他人の体調を直せない");
+  const del2 = await deleteConditionLog(c2, d1.data.id);
+  check(!del2.ok || !del2.data.deleted, "アカウント2：他人の体調を消せない");
+  check((await saveConditionLog(c2, { kind: "post_workout", sessionId: S }, { sleepHours: null, fatigue: 1, soreness: null }, true)).code === "session_not_found", "アカウント2：他人の回に体調をつけられない（上書きの許しつきでも）");
+  check(!!(await c2.from("condition_logs").insert({ user_id: u1, kind: "day_before", log_date: "2000-03-03", fatigue: 1 })).error, "アカウント2：持ち主を偽って足せない");
+  const o2 = await saveConditionLog(c2, { kind: "day_before", logDate: DAY }, { sleepHours: null, fatigue: 1, soreness: null }, false);
+  if (o2.ok) condIds.c2.push(o2.data.id);
+  check(o2.ok && o2.data.id !== d1.data.id, "アカウント2が同じ日に保存しても、自分の記録が別にできるだけ");
+  const still = await c1.from("condition_logs").select("fatigue, sleep_hours").eq("id", d1.data.id).single();
+  check(still.data?.fatigue === 4 && Number(still.data?.sleep_hours) === 6.5, "アカウント1の体調は変わっていない");
+
+  // ログインしていない人
+  check(blocked(await anon.from("condition_logs").select("*")), "未ログイン：体調を見られない");
+  check(
+    !!(await anon.rpc("save_condition_log", { p_kind: "day_before", p_log_date: DAY, p_session_id: null, p_sleep_hours: 7, p_fatigue: null, p_soreness: null, p_overwrite: true })).error,
+    "未ログイン：体調を保存できない",
+  );
+
+  // 一覧と前回の睡眠
+  const list = await fetchConditionLogs(c1, 1000);
+  check(list.ok && list.data.some((l) => l.id === d1.data.id) && list.data.every((l) => !condIds.c2.includes(l.id)), "一覧には自分の体調だけ出る");
+  const ls = await fetchLastSleep(c1);
+  check(ls.ok && typeof ls.data === "number", "前回の睡眠を読める");
+
+  const own = await deleteConditionLog(c1, d1.data.id);
+  check(own.ok && own.data.deleted, "自分の体調は消せる");
+  }
+
   console.log("\n[9] アカウント1の記録が無事か");
   const checks = [
     ["exercises", made.exercise, (r) => r.name === tag && r.equipment === "dumbbell" && r.archived_at === null],
@@ -449,6 +510,13 @@ async function main() {
 
 async function cleanup() {
   console.log("\n[後片付け] テストで作った記録を消す");
+  // 手順9-4：体調（回を消してもつながりが空になって残るので、先に消す）
+  for (const [n, c, ids] of [[1, c1, condIds.c1], [2, c2, condIds.c2]]) {
+    if (!ids.length) continue;
+    await c.from("condition_logs").delete().in("id", ids);
+    const left = await c.from("condition_logs").select("id").in("id", ids);
+    check(left.data?.length === 0, `condition_logs（体調テスト・アカウント${n}）：消した`);
+  }
   // セット・体調 → トレーニング → 種目 の順に消す
   if (u2Condition) {
     await c2.from("condition_logs").delete().eq("id", u2Condition);

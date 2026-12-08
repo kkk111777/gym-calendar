@@ -25,6 +25,8 @@ import {
   type Previous,
 } from "../record/record-app";
 import { deleteSessionAction, loadPreviousBeforeAction, savePastSetAction, updateSessionTimeAction } from "./actions";
+import type { ConditionLog } from "@/lib/condition/data";
+import { ConditionForm, conditionText } from "../condition/condition-form";
 
 export type PastInitial = {
   timezone: string;
@@ -37,6 +39,9 @@ export type PastInitial = {
   // 既にある回のとき、サーバーで先に読んだ「この回より前の記録」
   previousByExercise: Record<string, PreviousSession[]>;
   previousComplete: boolean;
+  // この回のジムの後の体調（なければ null）と、前回の睡眠（入力欄の初めの値）
+  condition: ConditionLog | null;
+  lastSleepHours: number | null;
 };
 
 type Meta = { id: string; persisted: boolean; startedAt: string; endedAt: string; location: Location };
@@ -65,6 +70,7 @@ export function PastSessionApp({ initial }: { initial: PastInitial }) {
   const [topError, setTopError] = useState<string | null>(null);
   // 過去の日付で新しく記録して、最初のセットで回ができたときの知らせ
   const [created, setCreated] = useState(false);
+  const [condition, setCondition] = useState<ConditionLog | null>(initial.condition);
 
   const exerciseMap = new Map(exercises.map((e) => [e.id, e]));
   const selected = selectedId ? exerciseMap.get(selectedId) ?? null : null;
@@ -240,6 +246,10 @@ export function PastSessionApp({ initial }: { initial: PastInitial }) {
           <p className="mt-2 text-xs text-emerald-900 dark:text-emerald-100">あとで直すときは「過去の記録の一覧」からこの日を開いてください。</p>
         </section>
         <SessionSummary title="登録した内容" sets={sets} exerciseMap={doneExerciseMap} />
+        <p className="rounded-xl bg-white p-3 text-sm shadow-sm dark:bg-zinc-900">
+          <span className="font-bold">ジムの後の体調：</span>
+          {condition ? conditionText(condition) : "記録なし"}
+        </p>
         <div className="flex flex-col gap-3">
           <Link href="/history" className="flex min-h-12 items-center justify-center rounded-xl bg-emerald-600 px-4 text-base font-bold text-white">
             過去の記録の一覧へ
@@ -380,6 +390,18 @@ export function PastSessionApp({ initial }: { initial: PastInitial }) {
             selectExercise(id);
             window.scrollTo({ top: 0, behavior: "smooth" });
           }}
+        />
+      )}
+
+      {meta.persisted && sets.length > 0 && (
+        <ConditionForm
+          key={meta.id}
+          title="ジムの後の体調（任意）"
+          target={{ kind: "post_workout", sessionId: meta.id }}
+          existing={condition}
+          defaultSleep={initial.lastSleepHours}
+          existsNotice="この日の体調は記録があります（いまの値を入れています）。保存すると上書きします。"
+          onSaved={setCondition}
         />
       )}
 
