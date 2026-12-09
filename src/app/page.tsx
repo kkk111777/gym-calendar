@@ -68,6 +68,13 @@ async function AccountArea() {
         過去の記録を見る・直す
       </Link>
       <Link
+        href="/activities"
+        className="flex min-h-14 flex-col items-center justify-center rounded-xl border-2 border-sky-600 px-4 py-2 text-sky-800 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-zinc-800"
+      >
+        <span className="text-base font-bold">運動記録</span>
+        <span className="text-xs">ウォーキング・スポーツ・ストレッチなど（筋トレ以外）</span>
+      </Link>
+      <Link
         href="/body"
         className="flex min-h-12 items-center justify-center rounded-xl border-2 border-emerald-600 px-4 text-base font-bold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-zinc-800"
       >

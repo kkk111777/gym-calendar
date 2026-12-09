@@ -4,6 +4,7 @@
 // 手順9-2で、過去の記録（過去の日付で作る・足す・日時を変える・回を消す・一覧・前回の並び）の確認を足した。
 // 手順9-3で、体重・体組成（身長・生年月・性別、1日1件の更新、筋肉の指標）の確認を足した。
 // 手順9-4で、体調（前日チェック1日1つ・上書きの許し・ジムの後は自分の終えた回だけ）の確認を足した。
+// 手順9-5で、運動記録（標準の種類・自由入力・自動変換・二重登録の防止・未来の日付）の確認を足した。
 //
 // 使い方（gym-calendar フォルダで）：
 //   node --env-file=.env.local --env-file=.env.test.local scripts/check-rls.mjs
@@ -35,6 +36,7 @@ import {
 } from "../src/lib/records/workout.ts";
 import { deleteBodyRecord, saveBodyRecord, updateBodyProfile } from "../src/lib/body/data.ts";
 import { deleteConditionLog, fetchConditionLogs, fetchLastSleep, saveConditionLog } from "../src/lib/condition/data.ts";
+import { deleteActivity, fetchActivities, saveActivity } from "../src/lib/activity/data.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -91,7 +93,8 @@ let u2SessionId = null;
 let u2Condition = null;
 const pastSessions = []; // アカウント1が作った過去の回（後で消す）
 const body = { day: "2000-02-01", profiles: {} }; // 手順9-3のテスト用（後で消す・元に戻す）
-const condIds = { c1: [], c2: [] }; // 手順9-4のテストで作った体調（後で消す）
+const condIds = { c1: [], c2: [] };
+const actIds = { c1: [], c2: [] }; // 手順9-5のテストで作った運動記録（後で消す） // 手順9-4のテストで作った体調（後で消す）
 
 async function main() {
   const u1 = await signIn(c1, 1);
@@ -123,7 +126,7 @@ async function main() {
     ["condition_logs", { id: made.condition, kind: "post_workout", session_id: made.session, fatigue: 3 }],
     // 実際の記録とぶつからないよう、昔の日付を使う
     ["body_weights", { id: made.weight, measured_on: "2000-01-01", weight_kg: 60 }],
-    ["activities", { id: made.activity, done_on: "2000-01-01", kind: tag, minutes: 30, intensity: 2 }],
+    ["activities", { id: made.activity, done_on: "2000-01-01", activity_code: "other", custom_name: tag, minutes: 30, intensity: 2 }],
     // 共通の種目（ベンチプレス）に、アカウント1だけの刻みを付ける
     ["exercise_preferences", { exercise_id: COMMON_BENCH, weight_step_kg: 1.25 }],
   ];
@@ -162,7 +165,7 @@ async function main() {
     ["workout_sets", { user_id: u1, session_id: made.session, exercise_id: made.exercise, set_number: 2, weight_kg: 50, reps: 10 }],
     ["condition_logs", { user_id: u1, kind: "day_before", fatigue: 3 }],
     ["body_weights", { user_id: u1, measured_on: "2000-01-02", weight_kg: 60 }],
-    ["activities", { user_id: u1, done_on: "2000-01-02", kind: tag, minutes: 30, intensity: 2 }],
+    ["activities", { user_id: u1, done_on: "2000-01-02", activity_code: "other", custom_name: tag, minutes: 30, intensity: 2 }],
     ["exercises", { created_by: u1, name: `${tag}_2`, equipment: "machine", push: 1 }],
     ["exercise_preferences", { user_id: u1, exercise_id: COMMON_SQUAT, weight_step_kg: 5 }],
     ["user_settings", { user_id: u1, goal: "fitness", experience: "none", session_minutes: 60, weekly_sessions: 2, location: "gym" }],
@@ -493,6 +496,77 @@ async function main() {
   check(own.ok && own.data.deleted, "自分の体調は消せる");
   }
 
+  console.log("\n[12] 運動記録（手順9-5）");
+  {
+  const DAY = "2000-04-01";
+  const act = (over = {}) => ({
+    id: crypto.randomUUID(), doneOn: DAY, code: "walking", customName: null, customGroup: null, minutes: 30, intensity: 1, ...over,
+  });
+  const a1in = act({ minutes: 45, intensity: 2 });
+  const a1 = await saveActivity(c1, a1in);
+  check(a1.ok && a1.data.code === "walking" && a1.data.minutes === 45 && a1.data.intensity === 2, "標準の種類で記録できる", a1.ok ? "" : a1.code);
+  if (!a1.ok) throw new Error("運動記録を保存できませんでした（SQLを実行したか確かめてください）");
+  actIds.c1.push(a1.data.id);
+  const again = await saveActivity(c1, a1in);
+  const cntSame = await c1.from("activities").select("id").eq("id", a1in.id);
+  check(again.ok && again.data.id === a1.data.id && cntSame.data?.length === 1, "同じ番号で送り直しても1件のまま（二重登録しない）");
+  const twice = await saveActivity(c1, act({ minutes: 45, intensity: 2 }));
+  if (twice.ok) actIds.c1.push(twice.data.id);
+  check(twice.ok && twice.data.id !== a1.data.id, "別の番号なら、同じ日・同じ運動をもう1件記録できる");
+  const fixed = await saveActivity(c1, { ...a1in, minutes: 50, intensity: 3 });
+  check(fixed.ok && fixed.data.id === a1.data.id && fixed.data.minutes === 50 && fixed.data.intensity === 3, "直せる（分・きつさ）");
+
+  const c = await saveActivity(c1, act({ code: "other", customName: "　ボルダリング ", customGroup: "sports" }));
+  if (c.ok) actIds.c1.push(c.data.id);
+  check(c.ok && c.data.code === "other" && c.data.customName === "ボルダリング" && c.data.customGroup === "sports", "自由入力：空白を取り、グループも保存", c.ok ? "" : c.code);
+  const cg = await saveActivity(c1, act({ code: "other", customName: "縄跳び" }));
+  if (cg.ok) actIds.c1.push(cg.data.id);
+  check(cg.ok && cg.data.customGroup === "other", "自由入力でグループなし→「その他」");
+  const conv = await saveActivity(c1, act({ code: "other", customName: " ランニング ", customGroup: "sports" }));
+  if (conv.ok) actIds.c1.push(conv.data.id);
+  check(conv.ok && conv.data.code === "running" && conv.data.customName === null && conv.data.customGroup === null, "標準の名前と同じ→標準のランニング（標準のグループ優先）");
+  const amb = await saveActivity(c1, act({ code: "other", customName: "サッカー" }));
+  if (amb.ok) actIds.c1.push(amb.data.id);
+  check(amb.ok && amb.data.code === "other" && amb.data.customName === "サッカー", "曖昧な名前（サッカー）は変えない");
+
+  check((await saveActivity(c1, act({ code: "other", customName: "  " }))).code === "custom_name_required", "自由入力の名前が空白だけ→止まる");
+  check(!(await saveActivity(c1, act({ code: "jogging" }))).ok, "決めた札以外の種類は止まる");
+  check(!(await saveActivity(c1, act({ minutes: 0 }))).ok && !(await saveActivity(c1, act({ minutes: 601 }))).ok, "0分・601分は止まる");
+  check(!(await saveActivity(c1, act({ intensity: 4 }))).ok && !(await saveActivity(c1, act({ intensity: null }))).ok, "きつさ4・なしは止まる");
+  check((await saveActivity(c1, act({ doneOn: "2999-01-01" }))).code === "future_date", "未来の日付は止まる");
+  // 日本の「今日」は入る（世界標準時ではまだ前の日の時間帯でも）
+  const p1 = await c1.from("profiles").select("timezone").single();
+  const todayLocal = new Intl.DateTimeFormat("en-CA", { timeZone: p1.data?.timezone ?? "Asia/Tokyo" }).format(new Date());
+  const t = await saveActivity(c1, act({ doneOn: todayLocal }));
+  if (t.ok) actIds.c1.push(t.data.id);
+  check(t.ok, `その人の時間帯での今日（${todayLocal}）は入る`, t.ok ? "" : t.code);
+
+  // アカウント2
+  check(blocked(await c2.from("activities").select("*").eq("id", a1.data.id)), "アカウント2：他人の運動記録を見られない");
+  check(blocked(await c2.from("activities").update({ minutes: 1 }).eq("id", a1.data.id).select("id")), "アカウント2：他人の運動記録を直せない");
+  const del2 = await deleteActivity(c2, a1.data.id);
+  check(!del2.ok || !del2.data.deleted, "アカウント2：他人の運動記録を消せない");
+  check(!(await saveActivity(c2, { ...a1in, minutes: 1 })).ok, "アカウント2：他人の記録の番号で上書きできない");
+  check(!!(await c2.from("activities").insert({ user_id: u1, done_on: DAY, activity_code: "walking", minutes: 10, intensity: 1 })).error, "アカウント2：持ち主を偽って足せない");
+  const o2 = await saveActivity(c2, act({ minutes: 10 }));
+  if (o2.ok) actIds.c2.push(o2.data.id);
+  check(o2.ok, "アカウント2は自分の記録なら作れる");
+  const still = await c1.from("activities").select("minutes, intensity").eq("id", a1.data.id).single();
+  check(still.data?.minutes === 50 && still.data?.intensity === 3, "アカウント1の運動記録は変わっていない");
+  const l1 = await fetchActivities(c1, 1000);
+  check(l1.ok && l1.data.some((x) => x.id === a1.data.id) && l1.data.every((x) => !actIds.c2.includes(x.id)), "一覧には自分の記録だけ出る");
+
+  // ログインしていない人
+  check(blocked(await anon.from("activities").select("*")), "未ログイン：運動記録を見られない");
+  check(
+    !!(await anon.rpc("save_activity", { p_id: crypto.randomUUID(), p_done_on: DAY, p_code: "walking", p_custom_name: null, p_custom_group: null, p_minutes: 10, p_intensity: 1 })).error,
+    "未ログイン：運動記録を保存できない",
+  );
+
+  const own = await deleteActivity(c1, a1.data.id);
+  check(own.ok && own.data.deleted, "自分の運動記録は消せる");
+  }
+
   console.log("\n[9] アカウント1の記録が無事か");
   const checks = [
     ["exercises", made.exercise, (r) => r.name === tag && r.equipment === "dumbbell" && r.archived_at === null],
@@ -500,7 +574,7 @@ async function main() {
     ["workout_sets", made.set, (r) => r.reps === 10],
     ["condition_logs", made.condition, (r) => r.fatigue === 3],
     ["body_weights", made.weight, (r) => Number(r.weight_kg) === 60],
-    ["activities", made.activity, (r) => r.minutes === 30],
+    ["activities", made.activity, (r) => r.minutes === 30 && r.activity_code === "other" && r.custom_name === tag],
   ];
   for (const [table, rowId, same] of checks) {
     const r = await c1.from(table).select("*").eq("id", rowId);
@@ -510,6 +584,13 @@ async function main() {
 
 async function cleanup() {
   console.log("\n[後片付け] テストで作った記録を消す");
+  // 手順9-5：運動記録
+  for (const [n, c, ids] of [[1, c1, actIds.c1], [2, c2, actIds.c2]]) {
+    if (!ids.length) continue;
+    await c.from("activities").delete().in("id", ids);
+    const left = await c.from("activities").select("id").in("id", ids);
+    check(left.data?.length === 0, `activities（運動記録テスト・アカウント${n}）：消した`);
+  }
   // 手順9-4：体調（回を消してもつながりが空になって残るので、先に消す）
   for (const [n, c, ids] of [[1, c1, condIds.c1], [2, c2, condIds.c2]]) {
     if (!ids.length) continue;

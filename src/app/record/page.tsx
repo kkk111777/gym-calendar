@@ -44,6 +44,9 @@ export default function RecordPage() {
             <Link href="/condition" className="inline-flex min-h-11 items-center text-sm font-bold text-emerald-700 dark:text-emerald-400">
               体調
             </Link>
+            <Link href="/activities" className="inline-flex min-h-11 items-center text-sm font-bold text-emerald-700 dark:text-emerald-400">
+              運動
+            </Link>
             <Link href="/history" className="inline-flex min-h-11 items-center text-sm font-bold text-emerald-700 dark:text-emerald-400">
               過去の記録 →
             </Link>
