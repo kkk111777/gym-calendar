@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "test:body": "node --no-warnings tests/body-judge.test.mjs",
-    "test:activity": "node --no-warnings tests/activity.test.mjs"
+    "test:activity": "node --no-warnings tests/activity.test.mjs",
+    "test:settings": "node --no-warnings tests/settings.test.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

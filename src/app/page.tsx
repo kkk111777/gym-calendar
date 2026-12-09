@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
+import { fetchSettings } from "@/lib/settings/data";
 import { createClient } from "@/lib/supabase/server";
 import { logout } from "./auth/actions";
 
@@ -53,8 +54,25 @@ async function AccountArea() {
     );
   }
 
+  // 初回設定の答えがまだない人には、いちばん上に案内を出す（答えなくても記録はできる）
+  const settings = await fetchSettings(supabase);
+  const needSetup = settings.ok && settings.data === null;
+
   return (
     <div className="space-y-4">
+      {needSetup && (
+        <Link
+          href="/setup"
+          className="block rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-left hover:bg-amber-100 dark:bg-amber-950 dark:hover:bg-amber-900"
+        >
+          <span className="block text-base font-bold text-amber-900 dark:text-amber-100">
+            最初に5つの質問に答えてください →
+          </span>
+          <span className="mt-1 block text-xs leading-5 text-amber-900 dark:text-amber-200">
+            目的・経験・時間・回数・場所を選ぶだけ（1分ほど）。答える前でも記録はできます。
+          </span>
+        </Link>
+      )}
       <Link
         href="/record"
         className="flex min-h-14 items-center justify-center rounded-xl bg-emerald-600 px-4 text-lg font-bold text-white hover:bg-emerald-700"
@@ -86,6 +104,14 @@ async function AccountArea() {
       >
         体調を記録する（前日チェック）
       </Link>
+      {!needSetup && (
+        <Link
+          href="/setup"
+          className="flex min-h-12 items-center justify-center rounded-xl border border-zinc-300 px-4 text-sm font-bold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+        >
+          ⚙ 設定（5つの質問の答えを直す）
+        </Link>
+      )}
       <p className="text-sm break-all text-zinc-700 dark:text-zinc-200">
         <span className="font-bold">{data.claims.email}</span> でログイン中
       </p>

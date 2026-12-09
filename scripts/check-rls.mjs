@@ -37,6 +37,7 @@ import {
 import { deleteBodyRecord, saveBodyRecord, updateBodyProfile } from "../src/lib/body/data.ts";
 import { deleteConditionLog, fetchConditionLogs, fetchLastSleep, saveConditionLog } from "../src/lib/condition/data.ts";
 import { deleteActivity, fetchActivities, saveActivity } from "../src/lib/activity/data.ts";
+import { fetchSettings, saveSettings } from "../src/lib/settings/data.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -93,8 +94,9 @@ let u2SessionId = null;
 let u2Condition = null;
 const pastSessions = []; // アカウント1が作った過去の回（後で消す）
 const body = { day: "2000-02-01", profiles: {} }; // 手順9-3のテスト用（後で消す・元に戻す）
-const condIds = { c1: [], c2: [] };
-const actIds = { c1: [], c2: [] }; // 手順9-5のテストで作った運動記録（後で消す） // 手順9-4のテストで作った体調（後で消す）
+const condIds = { c1: [], c2: [] }; // 手順9-4のテストで作った体調（後で消す）
+const actIds = { c1: [], c2: [] }; // 手順9-5のテストで作った運動記録（後で消す）
+const settingsBackup = { saved: false, row: null }; // 手順10：アカウント2の設定（後で元に戻す）
 
 async function main() {
   const u1 = await signIn(c1, 1);
@@ -567,6 +569,55 @@ async function main() {
   check(own.ok && own.data.deleted, "自分の運動記録は消せる");
   }
 
+  console.log("\n[13] 初回設定の答え（手順10）");
+  {
+    const COLS = "goal, experience, session_minutes, weekly_sessions, location, home_equipment, course, weekly_target";
+    const before = await c2.from("user_settings").select(COLS).maybeSingle();
+    check(!before.error, "（準備）アカウント2の今の設定を読める", before.error?.message);
+    settingsBackup.row = before.data ?? null;
+    settingsBackup.saved = true;
+    const courseBefore = before.data?.course ?? "beginner";
+
+    const home = { goal: "hypertrophy", experience: "under_1y", sessionMinutes: 45, weeklySessions: 4, location: "both", homeDumbbells: true };
+    const s1 = await saveSettings(c2, home);
+    check(s1.ok && JSON.stringify(s1.data) === JSON.stringify(home), "答えを保存できる（両方・ダンベルあり）", s1.ok ? "" : s1.code);
+    const raw1 = await c2.from("user_settings").select(COLS).single();
+    check(JSON.stringify(raw1.data?.home_equipment) === '["dumbbell"]' && raw1.data?.course === courseBefore, "ダンベルあり→器具に dumbbell、コースは変わらない");
+
+    const gym = { goal: "fitness", experience: "none", sessionMinutes: 90, weeklySessions: 1, location: "gym", homeDumbbells: null };
+    const s2 = await saveSettings(c2, gym);
+    const f2 = await fetchSettings(c2);
+    check(s2.ok && f2.ok && JSON.stringify(f2.data) === JSON.stringify(gym), "直して保存できる（ジムだけ）", s2.ok ? "" : s2.code);
+    const raw2 = await c2.from("user_settings").select(COLS).single();
+    check(raw2.data?.home_equipment === null, "ジムだけ→ダンベルの答えは持たない");
+    const s3 = await saveSettings(c2, { ...gym, location: "home", homeDumbbells: false });
+    const raw3 = await c2.from("user_settings").select(COLS).single();
+    check(s3.ok && JSON.stringify(raw3.data?.home_equipment) === "[]", "自宅・ダンベルなし→器具は空");
+    const count = await c2.from("user_settings").select("user_id");
+    check(count.data?.length === 1, "何回保存しても自分の行は1つだけ");
+
+    // DB の決まり（画面を通らずに変な値を入れようとする）
+    check(!!(await c2.from("user_settings").update({ session_minutes: 30 }).eq("user_id", body.u2)).error, "1回の時間 30分 は止まる");
+    check(!!(await c2.from("user_settings").update({ weekly_sessions: 5 }).eq("user_id", body.u2)).error, "週の回数 5 は止まる");
+    check(!!(await c2.from("user_settings").update({ location: "gym", home_equipment: [] }).eq("user_id", body.u2)).error, "ジムだけなのに器具の答えあり は止まる");
+    check(!!(await c2.from("user_settings").update({ location: "home", home_equipment: null }).eq("user_id", body.u2)).error, "自宅なのに器具の答えなし は止まる");
+
+    // 他人・未ログイン
+    check(blocked(await c1.from("user_settings").select("*").eq("user_id", body.u2)), "アカウント1：アカウント2の答えを見られない");
+    check(blocked(await c1.from("user_settings").update({ goal: "strength" }).eq("user_id", body.u2).select("user_id")), "アカウント1：アカウント2の答えを直せない");
+    check(
+      !!(await c1.from("user_settings").upsert({ user_id: body.u2, goal: "strength", experience: "none", session_minutes: 60, weekly_sessions: 2, location: "gym" }, { onConflict: "user_id" })).error,
+      "アカウント1：アカウント2の名前で上書きできない",
+    );
+    const still = await c2.from("user_settings").select(COLS).single();
+    check(still.data?.goal === "fitness" && still.data?.location === "home", "アカウント2の答えは変わっていない");
+    check(blocked(await anon.from("user_settings").select("*")), "未ログイン：答えを見られない");
+    check(
+      !!(await anon.from("user_settings").upsert({ goal: "strength", experience: "none", session_minutes: 60, weekly_sessions: 2, location: "gym" })).error,
+      "未ログイン：答えを保存できない",
+    );
+  }
+
   console.log("\n[9] アカウント1の記録が無事か");
   const checks = [
     ["exercises", made.exercise, (r) => r.name === tag && r.equipment === "dumbbell" && r.archived_at === null],
@@ -643,6 +694,19 @@ async function cleanup() {
         now.data?.height_cm === p.height_cm && now.data?.birth_month === p.birth_month && now.data?.sex === p.sex,
         `profiles（アカウント${n}）：設定を元に戻した`,
       );
+    }
+  }
+  // 手順10：アカウント2の設定を元に戻す（消すことはできない決まりなので、元が「なし」なら残る）
+  if (settingsBackup.saved && body.u2) {
+    const b = settingsBackup.row;
+    if (b) {
+      const r = await c2.from("user_settings").update({
+        goal: b.goal, experience: b.experience, session_minutes: b.session_minutes, weekly_sessions: b.weekly_sessions,
+        location: b.location, home_equipment: b.home_equipment, course: b.course, weekly_target: b.weekly_target,
+      }).eq("user_id", body.u2);
+      check(!r.error, "user_settings（アカウント2）：設定を元に戻した", r.error?.message);
+    } else {
+      console.log("  メモ アカウント2は元は未設定でした。答えは消せない決まりなので、テストの答えが残ります（テスト用アカウントなので問題なし）");
     }
   }
   // 念のため、名前に印が付いたものも探す
