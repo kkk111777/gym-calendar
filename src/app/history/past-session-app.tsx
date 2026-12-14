@@ -378,6 +378,10 @@ export function PastSessionApp({ initial }: { initial: PastInitial }) {
           homeEquipment={initial.homeEquipment}
           onPick={(id) => selectExercise(id)}
           onToggleFavorite={toggleFavorite}
+          onAdded={(item) => {
+            setExercises((list) => [...list.filter((e) => e.id !== item.id), item]);
+            selectExercise(item.id);
+          }}
         />
       )}
 

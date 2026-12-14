@@ -41,6 +41,13 @@ import { deleteBodyRecord, saveBodyRecord, updateBodyProfile } from "../src/lib/
 import { deleteConditionLog, fetchConditionLogs, fetchLastSleep, saveConditionLog } from "../src/lib/condition/data.ts";
 import { deleteActivity, fetchActivities, saveActivity } from "../src/lib/activity/data.ts";
 import { fetchSettings, saveSettings } from "../src/lib/settings/data.ts";
+import {
+  createOwnExercise,
+  deleteOwnExercise,
+  listOwnExercises,
+  setOwnExerciseArchived,
+  updateOwnExercise,
+} from "../src/lib/exercises/own.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -701,6 +708,73 @@ async function main() {
     }
   }
 
+  console.log("\n[15] 種目の追加B：自分の種目の追加・直す・しまう・戻す・消す");
+  {
+    const base = { equipment: "cable", bodyPart: "back", recordType: "weight_reps", forGym: true, forHome: false };
+    const id1 = crypto.randomUUID();
+    const made1 = await createOwnExercise(c1, u1, id1, { ...base, name: `${tag}_B種目` });
+    if (made1.ok) ownIds.c1.push(id1);
+    check(made1.ok && made1.data.isOwn && made1.data.recordType === "weight_reps" && made1.data.bodyPart === "back", "追加できる（画面の形で返る）", made1.ok ? "" : made1.code);
+    const again = await createOwnExercise(c1, u1, id1, { ...base, name: `${tag}_B種目` });
+    check(again.ok && again.data.id === id1, "送り直しても1つ（同じ番号を返す）");
+
+    const dupOwn = await createOwnExercise(c1, u1, crypto.randomUUID(), { ...base, name: ` ${tag}_b種目 `.toUpperCase().replace("_B", "_ｂ") });
+    check(!dupOwn.ok && dupOwn.code === "duplicate" && dupOwn.conflict?.id === id1 && dupOwn.conflict.isOwn, "同じ名前（大文字・半角の違い）は、ぶつかった自分の種目を返す", JSON.stringify(dupOwn));
+    const dupCommon = await createOwnExercise(c1, u1, crypto.randomUUID(), { ...base, name: "けーぶるぷれすだうん" });
+    check(!dupCommon.ok && dupCommon.code === "duplicate" && !dupCommon.conflict?.isOwn && dupCommon.conflict?.name === "ケーブルトライセプスプレスダウン",
+      "共通の別名（ひらがな）とぶつかると、共通の種目を返す", JSON.stringify(dupCommon));
+
+    // 記録を1つ付ける（名前を変えても記録とつながったまま）
+    const P = crypto.randomUUID();
+    pastSessions.push(P);
+    const setId = crypto.randomUUID();
+    const rec = await savePastSet(c1, { setId, sessionId: P, startedAt: "2000-03-03T10:00:00Z", endedAt: "2000-03-03T11:00:00Z",
+      location: "gym", exerciseId: id1, recordType: "weight_reps", weightKg: 30, reps: 12, durationSec: null, rir: 1, isUnusual: false });
+    check(rec.ok, "自分の種目で記録できる", rec.ok ? "" : rec.code);
+
+    const renamed = await updateOwnExercise(c1, id1, { ...base, name: `${tag}_B種目改` });
+    check(renamed.ok && renamed.data.name === `${tag}_B種目改`, "名前を直せる");
+    const linked = await c1.from("workout_sets").select("exercise_id, exercises(name)").eq("id", setId).single();
+    check(linked.data?.exercise_id === id1 && linked.data?.exercises?.name === `${tag}_B種目改`, "名前を直しても過去の記録とつながっている");
+    const eq = await updateOwnExercise(c1, id1, { ...base, equipment: "machine", name: `${tag}_B種目改` });
+    check(!eq.ok && eq.code === "equipment_locked", "記録がある種目は器具を変えられない", JSON.stringify(eq));
+
+    const del = await deleteOwnExercise(c1, id1);
+    check(!del.ok && del.code === "in_use", "記録がある種目は消せない", JSON.stringify(del));
+    const arch = await setOwnExerciseArchived(c1, id1, true);
+    check(arch.ok && arch.data.archived === true, "しまえる（非表示）");
+    const stillSet = await c1.from("workout_sets").select("id").eq("id", setId);
+    check(stillSet.data?.length === 1, "しまっても過去の記録は残る");
+    const list = await listOwnExercises(c1);
+    const row = list.ok ? list.data.find((r) => r.item.id === id1) : null;
+    check(!!row && row.item.archived && row.setCount === 1, "一覧に、しまった種目と記録の数が出る", JSON.stringify(row));
+    const dupArchived = await createOwnExercise(c1, u1, crypto.randomUUID(), { ...base, name: `${tag}_B種目改` });
+    check(!dupArchived.ok && dupArchived.code === "duplicate" && dupArchived.conflict?.archived === true, "しまった種目と同じ名前は「しまった種目にあります」と返る");
+    const back = await setOwnExerciseArchived(c1, id1, false);
+    check(back.ok && back.data.archived === false, "戻せる");
+
+    // 記録がない種目は消せる
+    const id2 = crypto.randomUUID();
+    const made2 = await createOwnExercise(c1, u1, id2, { ...base, name: `${tag}_B消す`, equipment: "bodyweight", recordType: "time_only", forHome: true });
+    if (made2.ok) ownIds.c1.push(id2);
+    check(made2.ok && made2.data.recordType === "time_only" && made2.data.forHome, "記録方法・場所を選んで追加できる");
+
+    // アカウント2からは何もできない
+    check(!(await updateOwnExercise(c2, id2, { ...base, name: "x" })).ok, "アカウント2：アカウント1の種目を直せない（画面の処理）");
+    check(!(await setOwnExerciseArchived(c2, id2, true)).ok, "アカウント2：アカウント1の種目をしまえない");
+    const del2by2 = await deleteOwnExercise(c2, id2);
+    check(del2by2.ok && del2by2.data.deleted === false, "アカウント2：アカウント1の種目を消せない");
+    const list2 = await listOwnExercises(c2);
+    check(list2.ok && !list2.data.some((r) => r.item.id === id1 || r.item.id === id2), "アカウント2の一覧にアカウント1の種目は出ない");
+    // 共通の種目は、この処理では直せない・しまえない・消せない
+    check(!(await setOwnExerciseArchived(c1, COMMON_SQUAT, true)).ok, "共通の種目はしまえない");
+    const delCommon = await deleteOwnExercise(c1, COMMON_SQUAT);
+    check(delCommon.ok && delCommon.data.deleted === false, "共通の種目は消せない");
+
+    const del2 = await deleteOwnExercise(c1, id2);
+    check(del2.ok && del2.data.deleted === true, "記録がない種目は消せる");
+  }
+
   console.log("\n[9] アカウント1の記録が無事か");
   const checks = [
     ["exercises", made.exercise, (r) => r.name === tag && r.equipment === "dumbbell" && r.archived_at === null],
@@ -738,13 +812,6 @@ async function cleanup() {
     check((await c2.from("condition_logs").select("id").eq("id", u2Condition)).data?.length === 0, "condition_logs（アカウント2）：消した");
   }
   await c1.from("exercise_preferences").delete().eq("exercise_id", COMMON_SQUAT);
-  // 種目の追加A：テストで作った自分の種目
-  for (const [n, c, ids] of [[1, c1, ownIds.c1], [2, c2, ownIds.c2]]) {
-    if (!ids.length) continue;
-    await c.from("exercises").delete().in("id", ids);
-    const left = await c.from("exercises").select("id").in("id", ids);
-    check(left.data?.length === 0, `exercises（自分の種目テスト・アカウント${n}）：消した`);
-  }
   if (made.pref) {
     await c1.from("exercise_preferences").delete().eq("exercise_id", COMMON_BENCH);
     const left = await c1.from("exercise_preferences").select("exercise_id").eq("exercise_id", COMMON_BENCH);
@@ -754,6 +821,13 @@ async function cleanup() {
   if (pastSessions.length) {
     const left = await c1.from("workout_sessions").select("id").in("id", pastSessions);
     check(left.data?.length === 0, "過去の回（テスト用）：消した");
+  }
+  // 種目の追加A・B：テストで作った自分の種目（記録のある種目もあるので、過去の回のあとで消す）
+  for (const [n, c, ids] of [[1, c1, ownIds.c1], [2, c2, ownIds.c2]]) {
+    if (!ids.length) continue;
+    await c.from("exercises").delete().in("id", ids);
+    const left = await c.from("exercises").select("id").in("id", ids);
+    check(left.data?.length === 0, `exercises（自分の種目テスト・アカウント${n}）：消した`);
   }
   const order = [
     [c1, "workout_sets", made.set],

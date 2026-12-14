@@ -17,6 +17,7 @@ export type ExerciseItem = {
   recordType: RecordType; // 使う記録方法
   baseRecordType: RecordType; // 種目の初めの記録方法
   customRecordType: RecordType | null; // 自分だけの記録方法（なし＝null）
+  forGym: boolean;
   forHome: boolean;
   isOwn: boolean;
   isFavorite: boolean;
@@ -24,7 +25,7 @@ export type ExerciseItem = {
 };
 
 export const EXERCISE_COLUMNS =
-  "id, name, equipment, body_part, record_type, search_aliases, weight_step_kg, for_home, created_by, archived_at";
+  "id, name, equipment, body_part, record_type, search_aliases, weight_step_kg, for_gym, for_home, created_by, archived_at";
 export const PREFERENCE_COLUMNS = "exercise_id, weight_step_kg, is_favorite, record_type";
 
 type Row = Record<string, unknown>;
@@ -46,6 +47,7 @@ export function toExerciseItems(exercises: Row[], prefs: Row[]): ExerciseItem[] 
       recordType: baseRecordType,
       baseRecordType,
       customRecordType: null,
+      forGym: e.for_gym === undefined ? true : Boolean(e.for_gym),
       forHome: Boolean(e.for_home),
       isOwn: e.created_by !== null && e.created_by !== undefined,
       isFavorite: Boolean(pref?.is_favorite),

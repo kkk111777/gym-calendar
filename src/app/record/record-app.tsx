@@ -30,6 +30,7 @@ import {
 import { withPreference, type ExerciseItem } from "@/lib/exercises/items";
 import type { ConditionLog } from "@/lib/condition/data";
 import { ConditionForm } from "../condition/condition-form";
+import { ExerciseForm } from "../exercises/exercise-form";
 import {
   closeSessionAction,
   deleteSetAction,
@@ -297,6 +298,12 @@ export function RecordApp({ initial }: { initial: RecordInitial }) {
     setExercises((list) => list.map((e) => (e.id === updated.id ? updated : e)));
   }
 
+  // 自分の種目を追加した（または、しまった種目を戻した）：一覧に入れて、そのまま記録を始める
+  function onExerciseAdded(item: ExerciseItem) {
+    setExercises((list) => [...list.filter((e) => e.id !== item.id), item]);
+    selectExercise(item.id);
+  }
+
   async function toggleFavorite(id: string) {
     const ex = exerciseMap.get(id);
     if (!ex) return;
@@ -464,6 +471,7 @@ export function RecordApp({ initial }: { initial: RecordInitial }) {
           homeEquipment={initial.homeEquipment}
           onPick={(id) => selectExercise(id)}
           onToggleFavorite={toggleFavorite}
+          onAdded={onExerciseAdded}
         />
       )}
 
@@ -495,6 +503,7 @@ export function ExercisePicker({
   homeEquipment,
   onPick,
   onToggleFavorite,
+  onAdded,
 }: {
   exercises: ExerciseItem[];
   recentIds: string[];
@@ -502,13 +511,15 @@ export function ExercisePicker({
   homeEquipment: string[] | null;
   onPick: (id: string) => void;
   onToggleFavorite: (id: string) => void;
+  onAdded: (item: ExerciseItem) => void; // 自分の種目を追加した・戻した
 }) {
   const [query, setQuery] = useState("");
-  // 自宅：自宅でもできる種目のうち、自重と、自宅にある器具を使うもの（器具の答えがまだなら全部）
+  const [adding, setAdding] = useState(false);
+  // ジム：ジムでできる種目。自宅：自宅でもできる種目のうち、自重と、自宅にある器具を使うもの（器具の答えがまだなら全部）
   const usable = exercises.filter(
     (e) =>
       !e.archived &&
-      (location === "gym" ||
+      (location === "gym" ? e.forGym :
       (e.forHome && (e.equipment === "bodyweight" || homeEquipment === null || homeEquipment.includes(e.equipment)))),
   );
   // 名前・別名・器具の名前でさがす（全角半角・大文字小文字・ひらがなカタカナ・空白の違いは気にしない）
@@ -540,6 +551,37 @@ export function ExercisePicker({
       <PickerGroup title="最近やった種目" items={recent} onPick={onPick} onToggleFavorite={onToggleFavorite} />
       <PickerGroup title={favorites.length + recent.length > 0 ? "そのほか" : "すべての種目"} items={others} onPick={onPick} onToggleFavorite={onToggleFavorite} />
       {matched.length === 0 && <p className="mt-4 text-sm text-zinc-500">当てはまる種目がありません。</p>}
+
+      {/* ここにない種目は、自分の種目として追加できる（あなたにだけ見える） */}
+      <div className="mt-4 border-t border-zinc-100 pt-4 dark:border-zinc-800">
+        {adding ? (
+          <ExerciseForm
+            mode="create"
+            initialName={query}
+            location={location}
+            onSaved={(item) => {
+              setAdding(false);
+              onAdded(item);
+            }}
+            onUseExisting={(id) => {
+              setAdding(false);
+              onPick(id);
+            }}
+            onCancel={() => setAdding(false)}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => setAdding(true)}
+            className="min-h-12 w-full rounded-xl border-2 border-dashed border-emerald-600 px-4 text-base font-bold text-emerald-700 dark:text-emerald-400"
+          >
+            ＋ ここにない種目を追加{query.trim() ? `（「${query.trim()}」）` : ""}
+          </button>
+        )}
+        <Link href="/exercises" className="mt-2 flex min-h-11 items-center justify-center text-sm text-zinc-500 underline">
+          自分の種目を直す・しまう・戻す →
+        </Link>
+      </div>
     </section>
   );
 }

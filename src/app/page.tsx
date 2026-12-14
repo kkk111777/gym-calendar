@@ -104,6 +104,12 @@ async function AccountArea() {
       >
         体調を記録する（前日チェック）
       </Link>
+      <Link
+        href="/exercises"
+        className="flex min-h-12 items-center justify-center rounded-xl border border-zinc-300 px-4 text-sm font-bold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+      >
+        自分の種目（追加・直す・しまう）
+      </Link>
       {!needSetup && (
         <Link
           href="/setup"

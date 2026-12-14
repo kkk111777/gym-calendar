@@ -44,6 +44,14 @@ export function errorMessage(code: string): string {
       return "入れた値が範囲の外です。重さ・回数を見直してください。";
     case "bad_input":
       return "入れた値を見直してください。";
+    case "too_many":
+      return "自分の種目は1000個までです。使わない種目を消してから追加してください。";
+    case "equipment_locked":
+      return "記録がある種目は、器具を変えられません（器具が違うなら、別の種目として追加してください）。";
+    case "in_use":
+      return "記録がある種目は消せません。代わりに「しまう」を使ってください。";
+    case "duplicate":
+      return "同じ名前・器具の種目がもうあります。";
     default:
       return "保存できませんでした。電波のよい所で「もう一度」を押してください。";
   }
