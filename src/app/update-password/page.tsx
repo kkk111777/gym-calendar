@@ -3,6 +3,7 @@
 import { useActionState } from "react";
 import { updatePassword } from "../auth/actions";
 import { AuthCard, Field, FormMessage, SubmitButton } from "../auth/ui";
+import { PASSWORD_HINT } from "@/lib/auth/password";
 
 export default function UpdatePasswordPage() {
   const [state, action, pending] = useActionState(updatePassword, undefined);
@@ -15,7 +16,7 @@ export default function UpdatePasswordPage() {
           name="password"
           type="password"
           autoComplete="new-password"
-          hint="8文字以上"
+          hint={PASSWORD_HINT}
         />
         <Field label="新しいパスワード（確認用）" name="confirm" type="password" autoComplete="new-password" />
         <FormMessage state={state} />

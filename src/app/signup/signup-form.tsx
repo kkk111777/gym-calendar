@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useActionState } from "react";
 import { signup } from "../auth/actions";
 import { Field, FormMessage, SubmitButton } from "../auth/ui";
+import { PASSWORD_HINT } from "@/lib/auth/password";
 
 export function SignupForm() {
   const [state, action, pending] = useActionState(signup, undefined);
@@ -28,7 +29,7 @@ export function SignupForm() {
         name="password"
         type="password"
         autoComplete="new-password"
-        hint="8文字以上"
+        hint={PASSWORD_HINT}
       />
       <Field label="パスワード（確認用）" name="confirm" type="password" autoComplete="new-password" />
       <FormMessage state={state} />

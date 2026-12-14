@@ -4,11 +4,10 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import type { AuthError } from "@supabase/supabase-js";
+import { checkPasswordRule } from "@/lib/auth/password";
 import { createClient } from "@/lib/supabase/server";
 
 export type FormState = { error?: string; message?: string } | undefined;
-
-const MIN_PASSWORD_LENGTH = 8;
 
 // 今開いているサイトのURL（メールのリンクの戻り先に使う）
 async function getOrigin() {
@@ -26,9 +25,8 @@ function readText(formData: FormData, name: string) {
 }
 
 function checkPassword(password: string, confirm: string) {
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    return `パスワードは${MIN_PASSWORD_LENGTH}文字以上にしてください。`;
-  }
+  const ruleError = checkPasswordRule(password);
+  if (ruleError) return ruleError;
   if (password !== confirm) {
     return "確認用のパスワードが一致しません。";
   }
@@ -46,7 +44,7 @@ function toJapanese(error: AuthError) {
     case "email_exists":
       return "このメールアドレスはすでに登録されています。";
     case "weak_password":
-      return "パスワードが弱すぎます。もっと長く、推測されにくいものにしてください。";
+      return "パスワードが弱すぎます。8文字以上で、英小文字・英大文字・数字・記号をそれぞれ1つ以上入れてください。";
     case "same_password":
       return "今と同じパスワードは使えません。";
     case "over_email_send_rate_limit":
