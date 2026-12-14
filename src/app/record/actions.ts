@@ -4,21 +4,24 @@
 // 画面から来た値は、ここでもう一度たしかめる（DB の決まりと RLS が最後の守り）。
 import { createClient } from "@/lib/supabase/server";
 import {
-  checkSetValues,
+  cleanSetFields,
   closeSession,
   deleteSet,
   getPreviousSets,
   isUuid,
   reopenSession,
   saveSet,
+  setExercisePreference,
   setFavorite,
   updateSet,
   type Location,
   type Result,
   type SaveSetInput,
+  type SetFields,
   type WorkoutSession,
   type WorkoutSet,
 } from "@/lib/records/workout";
+import { isRecordType, type RecordType } from "@/lib/exercises/catalog";
 
 const fail = (code: string) => ({ ok: false as const, code });
 
@@ -28,47 +31,33 @@ async function loggedInClient() {
   return data?.claims ? supabase : null;
 }
 
-function toRir(v: unknown): number | null {
-  return v === null || v === undefined ? null : Number(v);
-}
-
 export async function saveSetAction(input: SaveSetInput): Promise<Result<WorkoutSet>> {
   const location: Location | null = input?.location === "gym" || input?.location === "home" ? input.location : null;
   if (!isUuid(input?.setId) || !isUuid(input?.sessionId) || !isUuid(input?.exerciseId) || !location) {
     return fail("bad_input");
   }
-  const weightKg = Number(input.weightKg);
-  const reps = Number(input.reps);
-  const rir = toRir(input.rir);
-  if (checkSetValues(weightKg, reps, rir)) return fail("bad_input");
+  const fields = cleanSetFields(input);
+  if (!fields) return fail("bad_input");
 
   const supabase = await loggedInClient();
   if (!supabase) return fail("not_logged_in");
   return saveSet(supabase, {
+    ...fields,
     setId: input.setId,
     sessionId: input.sessionId,
     location,
     exerciseId: input.exerciseId,
-    weightKg,
-    reps,
-    rir,
-    isUnusual: input.isUnusual === true,
   });
 }
 
-export async function updateSetAction(
-  setId: string,
-  values: { weightKg: number; reps: number; rir: number | null; isUnusual: boolean },
-): Promise<Result<WorkoutSet>> {
+export async function updateSetAction(setId: string, values: SetFields): Promise<Result<WorkoutSet>> {
   if (!isUuid(setId)) return fail("bad_input");
-  const weightKg = Number(values?.weightKg);
-  const reps = Number(values?.reps);
-  const rir = toRir(values?.rir);
-  if (checkSetValues(weightKg, reps, rir)) return fail("bad_input");
+  const fields = cleanSetFields(values);
+  if (!fields) return fail("bad_input");
 
   const supabase = await loggedInClient();
   if (!supabase) return fail("not_logged_in");
-  return updateSet(supabase, setId, { weightKg, reps, rir, isUnusual: values.isUnusual === true });
+  return updateSet(supabase, setId, fields);
 }
 
 export async function deleteSetAction(setId: string) {
@@ -100,6 +89,23 @@ export async function setFavoriteAction(exerciseId: string, isFavorite: boolean)
   const supabase = await loggedInClient();
   if (!supabase) return fail("not_logged_in");
   return setFavorite(supabase, exerciseId, isFavorite === true);
+}
+
+// この種目の自分だけの記録方法と刻み（null＝種目の初めの値に戻す）
+export async function setExercisePreferenceAction(
+  exerciseId: string,
+  pref: { recordType: RecordType | null; weightStepKg: number | null },
+): Promise<Result<null>> {
+  if (!isUuid(exerciseId)) return fail("bad_input");
+  const recordType = pref?.recordType ?? null;
+  if (recordType !== null && !isRecordType(recordType)) return fail("bad_input");
+  const step = pref?.weightStepKg ?? null;
+  if (step !== null && (typeof step !== "number" || !Number.isFinite(step) || step <= 0 || step > 20 || Math.round(step * 100) !== step * 100)) {
+    return fail("bad_input");
+  }
+  const supabase = await loggedInClient();
+  if (!supabase) return fail("not_logged_in");
+  return setExercisePreference(supabase, exerciseId, { recordType, weightStepKg: step });
 }
 
 // before を渡すと、その時刻より前に始めた回から探す（過去の回に足すとき）

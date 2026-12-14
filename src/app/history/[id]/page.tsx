@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { fetchConditionForSession, fetchLastSleep } from "@/lib/condition/data";
 import { createClient } from "@/lib/supabase/server";
-import { fetchRecentSets, groupPreviousSessions, isUuid, toSet, type Location } from "@/lib/records/workout";
+import { fetchRecentSets, groupPreviousSessions, isUuid, SET_COLUMNS, toSet, type Location } from "@/lib/records/workout";
 import { loadCommon } from "../load";
 import { PastSessionApp } from "../past-session-app";
 import { HistoryShell, LoadError } from "../shell";
@@ -33,7 +33,7 @@ async function PastSessionLoader({ params }: { params: Promise<{ id: string }> }
     loadCommon(supabase),
     supabase
       .from("workout_sessions")
-      .select("id, started_at, ended_at, location, workout_sets(id, session_id, exercise_id, set_number, weight_kg, reps, rir, is_unusual, created_at)")
+      .select(`id, started_at, ended_at, location, workout_sets(${SET_COLUMNS})`)
       .eq("id", id)
       .maybeSingle(),
   ]);

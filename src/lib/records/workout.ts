@@ -6,6 +6,7 @@
 //   （supabase/migrations/20261203000200_workout_recording.sql）
 // * このファイルは Node.js からもそのまま読めるよう、型の書き方だけを使う。
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { DURATION_MAX_SEC, isRecordType, usesReps, usesWeight, type RecordType } from "../exercises/catalog.ts";
 
 export type Equipment =
   | "barbell"
@@ -23,8 +24,11 @@ export type WorkoutSet = {
   session_id: string;
   exercise_id: string;
   set_number: number;
-  weight_kg: number;
-  reps: number;
+  // 記録方法（セットごとに持つ。あとで種目の記録方法を変えても、過去のセットの意味は変わらない）
+  record_type: RecordType;
+  weight_kg: number | null; // 重量＋回数＝重さ、補助重量＋回数＝補助の重さ、ほか＝空
+  reps: number | null; // 時間のみ＝空
+  duration_sec: number | null; // 時間のみ＝秒、ほか＝空
   rir: number | null;
   is_unusual: boolean;
   created_at: string;
@@ -37,20 +41,29 @@ export type WorkoutSession = {
   location: Location;
 };
 
-export type SaveSetInput = {
-  setId: string;
-  sessionId: string;
-  location: Location;
-  exerciseId: string;
-  weightKg: number;
-  reps: number;
+// 1セットの値。recordType を省くと「重量＋回数」（前からの呼び方もそのまま使える）
+export type SetFields = {
+  recordType?: RecordType;
+  weightKg: number | null;
+  reps: number | null;
+  durationSec?: number | null;
   rir: number | null;
   isUnusual: boolean;
 };
 
+export type SaveSetInput = SetFields & {
+  setId: string;
+  sessionId: string;
+  location: Location;
+  exerciseId: string;
+};
+
 export type Result<T> = { ok: true; data: T } | { ok: false; code: string };
 
-const SET_COLUMNS = "id, session_id, exercise_id, set_number, weight_kg, reps, rir, is_unusual, created_at";
+export const SET_COLUMNS =
+  "id, session_id, exercise_id, set_number, record_type, weight_kg, reps, duration_sec, rir, is_unusual, created_at";
+
+const numOrNull = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
 // DB から返る数字（numeric は文字で来ることがある）をそろえる
 export function toSet(row: Record<string, unknown>): WorkoutSet {
@@ -59,8 +72,10 @@ export function toSet(row: Record<string, unknown>): WorkoutSet {
     session_id: String(row.session_id),
     exercise_id: String(row.exercise_id),
     set_number: Number(row.set_number),
-    weight_kg: Number(row.weight_kg),
-    reps: Number(row.reps),
+    record_type: isRecordType(row.record_type) ? row.record_type : "weight_reps",
+    weight_kg: numOrNull(row.weight_kg),
+    reps: numOrNull(row.reps),
+    duration_sec: numOrNull(row.duration_sec),
     rir: row.rir === null || row.rir === undefined ? null : Number(row.rir),
     is_unusual: Boolean(row.is_unusual),
     created_at: String(row.created_at),
@@ -92,12 +107,43 @@ function codeOf(error: { message?: string; code?: string } | null): string {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const isUuid = (v: unknown): v is string => typeof v === "string" && UUID.test(v);
 
-export function checkSetValues(weightKg: number, reps: number, rir: number | null): string | null {
-  if (!Number.isFinite(weightKg) || weightKg < 0 || weightKg > 500) return "重さは0〜500kgで入れてください。";
-  if (Math.round(weightKg * 100) !== weightKg * 100) return "重さは小数点以下2けたまでです。";
-  if (!Number.isInteger(reps) || reps < 1 || reps > 100) return "回数は1〜100回で入れてください。";
-  if (rir !== null && (!Number.isInteger(rir) || rir < 0 || rir > 4)) return "RIRは0〜4で選んでください。";
+// 記録方法ごとに、要る値がそろっているか・範囲に入っているか（問題なければ null）
+export function checkSetValues(
+  recordType: RecordType,
+  v: { weightKg: number | null; reps: number | null; durationSec: number | null; rir: number | null },
+): string | null {
+  const weightName = recordType === "assisted_reps" ? "補助の重さ" : "重さ";
+  if (usesWeight(recordType)) {
+    const w = v.weightKg;
+    if (w === null || !Number.isFinite(w) || w < 0 || w > 500) return `${weightName}は0〜500kgで入れてください。`;
+    if (Math.round(w * 100) !== w * 100) return `${weightName}は小数点以下2けたまでです。`;
+  } else if (v.weightKg !== null) return "この記録方法では重さは入れません。";
+  if (usesReps(recordType)) {
+    const n = v.reps;
+    if (n === null || !Number.isInteger(n) || n < 1 || n > 100) return "回数は1〜100回で入れてください。";
+    if (v.rir !== null && (!Number.isInteger(v.rir) || v.rir < 0 || v.rir > 4)) return "「あと何回」は0〜4で選んでください。";
+  } else if (v.reps !== null || v.rir !== null) return "この記録方法では回数は入れません。";
+  if (recordType === "time_only") {
+    const s = v.durationSec;
+    if (s === null || !Number.isInteger(s) || s < 1 || s > DURATION_MAX_SEC) return "時間は1秒〜2時間で入れてください。";
+  } else if (v.durationSec !== null) return "この記録方法では時間は入れません。";
   return null;
+}
+
+// 画面から来た値をそろえる（サーバー側で使う）。おかしければ null
+export function cleanSetFields(raw: Partial<SetFields> | null | undefined): Required<SetFields> | null {
+  const recordType: RecordType = raw?.recordType === undefined ? "weight_reps" : (raw.recordType as RecordType);
+  if (!isRecordType(recordType)) return null;
+  const num = (x: unknown) => (x === null || x === undefined || x === "" ? null : Number(x));
+  const out = {
+    recordType,
+    weightKg: num(raw?.weightKg),
+    reps: num(raw?.reps),
+    durationSec: num(raw?.durationSec),
+    rir: num(raw?.rir),
+    isUnusual: raw?.isUnusual === true,
+  };
+  return checkSetValues(recordType, out) ? null : out;
 }
 
 // ---------------------------------------------------------------------
@@ -109,23 +155,35 @@ export async function saveSet(client: SupabaseClient, input: SaveSetInput): Prom
     p_session_id: input.sessionId,
     p_location: input.location,
     p_exercise_id: input.exerciseId,
-    p_weight_kg: input.weightKg,
-    p_reps: input.reps,
-    p_rir: input.rir,
-    p_is_unusual: input.isUnusual,
+    ...setParams(input),
   });
   if (error || !data) return { ok: false, code: codeOf(error) };
   return { ok: true, data: toSet(data as Record<string, unknown>) };
 }
 
-export async function updateSet(
-  client: SupabaseClient,
-  setId: string,
-  values: { weightKg: number; reps: number; rir: number | null; isUnusual: boolean },
-): Promise<Result<WorkoutSet>> {
+// 保存する関数（DB）に渡す値。記録方法と秒も渡す新しい形を呼ぶ
+function setParams(v: SetFields) {
+  return {
+    p_record_type: v.recordType ?? "weight_reps",
+    p_weight_kg: v.weightKg,
+    p_reps: v.reps,
+    p_duration_sec: v.durationSec ?? null,
+    p_rir: v.rir,
+    p_is_unusual: v.isUnusual,
+  };
+}
+
+export async function updateSet(client: SupabaseClient, setId: string, values: SetFields): Promise<Result<WorkoutSet>> {
   const { data, error } = await client
     .from("workout_sets")
-    .update({ weight_kg: values.weightKg, reps: values.reps, rir: values.rir, is_unusual: values.isUnusual })
+    .update({
+      record_type: values.recordType ?? "weight_reps",
+      weight_kg: values.weightKg,
+      reps: values.reps,
+      duration_sec: values.durationSec ?? null,
+      rir: values.rir,
+      is_unusual: values.isUnusual,
+    })
     .eq("id", setId)
     .select(SET_COLUMNS);
   if (error) return { ok: false, code: codeOf(error) };
@@ -170,6 +228,23 @@ export async function setFavorite(
   const { error } = await client
     .from("exercise_preferences")
     .upsert({ exercise_id: exerciseId, is_favorite: isFavorite }, { onConflict: "user_id,exercise_id" });
+  if (error) return { ok: false, code: codeOf(error) };
+  return { ok: true, data: null };
+}
+
+// 自分だけの記録方法と刻み（共通の種目でも持てる）。null＝種目の初めの値に戻す
+//   送った列だけが変わるので、お気に入りは消えない
+export async function setExercisePreference(
+  client: SupabaseClient,
+  exerciseId: string,
+  pref: { recordType: RecordType | null; weightStepKg: number | null },
+): Promise<Result<null>> {
+  const { error } = await client
+    .from("exercise_preferences")
+    .upsert(
+      { exercise_id: exerciseId, record_type: pref.recordType, weight_step_kg: pref.weightStepKg },
+      { onConflict: "user_id,exercise_id" },
+    );
   if (error) return { ok: false, code: codeOf(error) };
   return { ok: true, data: null };
 }
@@ -248,7 +323,7 @@ export async function getPreviousSets(
 // ---------------------------------------------------------------------
 // 過去の記録（手順9-2）
 // ---------------------------------------------------------------------
-export type PastSessionInput = {
+export type PastSessionInput = SetFields & {
   setId: string;
   sessionId: string;
   // 回がまだDBにないときだけ使う（最初のセットと一緒に回を作る）
@@ -256,10 +331,6 @@ export type PastSessionInput = {
   endedAt: string | null;
   location: Location;
   exerciseId: string;
-  weightKg: number;
-  reps: number;
-  rir: number | null;
-  isUnusual: boolean;
 };
 
 export async function savePastSet(client: SupabaseClient, input: PastSessionInput): Promise<Result<WorkoutSet>> {
@@ -270,10 +341,7 @@ export async function savePastSet(client: SupabaseClient, input: PastSessionInpu
     p_ended_at: input.endedAt,
     p_location: input.location,
     p_exercise_id: input.exerciseId,
-    p_weight_kg: input.weightKg,
-    p_reps: input.reps,
-    p_rir: input.rir,
-    p_is_unusual: input.isUnusual,
+    ...setParams(input),
   });
   if (error || !data) return { ok: false, code: codeOf(error) };
   return { ok: true, data: toSet(data as Record<string, unknown>) };
@@ -354,7 +422,7 @@ export async function listSessions(
 export function sameAsReference(
   previousSets: WorkoutSet[],
   currentSets: WorkoutSet[],
-): { weightKg: number; reps: number; from: "previous" | "current" } | null {
+): { weightKg: number | null; reps: number | null; from: "previous" | "current" } | null {
   const k = currentSets.length; // 0 始まりの「次の順番」
   const prev = previousSets[k];
   if (prev) return { weightKg: prev.weight_kg, reps: prev.reps, from: "previous" };

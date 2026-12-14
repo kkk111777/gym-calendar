@@ -10,7 +10,8 @@
     "test:body": "node --no-warnings tests/body-judge.test.mjs",
     "test:activity": "node --no-warnings tests/activity.test.mjs",
     "test:settings": "node --no-warnings tests/settings.test.mjs",
-    "test:password": "node --no-warnings tests/password.test.mjs"
+    "test:password": "node --no-warnings tests/password.test.mjs",
+    "test:exercises": "node --no-warnings tests/exercises.test.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",

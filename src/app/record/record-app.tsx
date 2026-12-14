@@ -9,11 +9,25 @@
 // * 保存したら、「いつもと違う」は選んでいない状態に戻す
 // * 保存に失敗しても、残りの行は消さない。値を変えずに送り直すと同じ番号で送るので二重にならない
 // * 保存したセットは、行ごとの「直す」「消す」ボタンで直せる（消す前に確認）
+// * 記録方法（重量＋回数／回数のみ／時間のみ／補助重量＋回数）で入力欄が変わる（2026-12-14）。
+//   記録方法と重さの刻みは「⚙ 設定」で自分だけ変えられる
 import Link from "next/link";
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
-import type { Equipment, Location, PreviousSession, Result, WorkoutSet } from "@/lib/records/workout";
+import type { Location, PreviousSession, Result, SetFields, WorkoutSet } from "@/lib/records/workout";
 import { checkSetValues } from "@/lib/records/workout";
 import { EQUIPMENT_LABEL, WEIGHT_LABEL, errorMessage } from "@/lib/records/labels";
+import {
+  formatDuration,
+  matchesQuery,
+  RECORD_TYPE_HINT,
+  RECORD_TYPE_LABEL,
+  RECORD_TYPES,
+  usesReps,
+  usesWeight,
+  WEIGHT_STEP_CHOICES,
+  type RecordType,
+} from "@/lib/exercises/catalog";
+import { withPreference, type ExerciseItem } from "@/lib/exercises/items";
 import type { ConditionLog } from "@/lib/condition/data";
 import { ConditionForm } from "../condition/condition-form";
 import {
@@ -22,29 +36,17 @@ import {
   getPreviousSetsAction,
   reopenSessionAction,
   saveSetAction,
+  setExercisePreferenceAction,
   setFavoriteAction,
   updateSetAction,
 } from "./actions";
 
-export type ExerciseItem = {
-  id: string;
-  name: string;
-  equipment: Equipment;
-  step: number;
-  forHome: boolean;
-  isOwn: boolean;
-  isFavorite: boolean;
-  archived?: boolean; // しまった種目（過去の記録の表示用。選ぶ一覧には出さない）
-};
+export type { ExerciseItem };
 
 // 1セット分の保存に必要な値（どの回に・どう保存するかは、呼ぶ側が決める）
-export type SetValues = {
+export type SetValues = SetFields & {
   setId: string;
   exerciseId: string;
-  weightKg: number;
-  reps: number;
-  rir: number | null;
-  isUnusual: boolean;
 };
 
 type SessionData = { id: string; startedAt: string; location: Location; sets: WorkoutSet[] };
@@ -89,8 +91,44 @@ function rirText(rir: number | null) {
   return `（あと${rir === 4 ? "4回以上" : `${rir}回`}）`;
 }
 
+// セットを画面の言葉にする（記録方法ごと）
 export function setText(s: WorkoutSet) {
-  return `${kg(s.weight_kg)} × ${s.reps}回${rirText(s.rir)}`;
+  const tail = rirText(s.rir);
+  switch (s.record_type) {
+    case "time_only":
+      return formatDuration(s.duration_sec ?? 0);
+    case "reps_only":
+      return `${s.reps}回${tail}`;
+    case "assisted_reps":
+      return `補助${kg(s.weight_kg ?? 0)} × ${s.reps}回${tail}`;
+    default:
+      // 前の自重の記録（0kg）は「自重」と出す
+      return `${s.weight_kg === 0 ? "自重" : kg(s.weight_kg ?? 0)} × ${s.reps}回${tail}`;
+  }
+}
+
+// 重さの欄の名前（記録方法と器具で決まる）
+function weightLabel(ex: { equipment: ExerciseItem["equipment"] }, type: RecordType) {
+  return type === "assisted_reps" ? "補助の重さ（軽いほどきつい）" : WEIGHT_LABEL[ex.equipment];
+}
+
+// 画面の入力（文字）を、保存する値にする
+function toFields(type: RecordType, v: { weight: string; reps: string; seconds: string; rir: number | null }) {
+  const num = (x: string) => (x.trim() === "" ? NaN : Number(x));
+  return {
+    weightKg: usesWeight(type) ? (v.weight.trim() === "" ? null : round2(num(v.weight))) : null,
+    reps: usesReps(type) ? (v.reps.trim() === "" ? null : num(v.reps)) : null,
+    durationSec: type === "time_only" ? (v.seconds.trim() === "" ? null : num(v.seconds)) : null,
+    rir: usesReps(type) ? v.rir : null,
+  };
+}
+
+// 入力のたしかめ（空の欄は先に言う）
+function inputProblem(type: RecordType, v: { weight: string; reps: string; seconds: string; rir: number | null }) {
+  if (usesWeight(type) && v.weight.trim() === "") return `${type === "assisted_reps" ? "補助の重さ" : "重さ"}を入れてください。`;
+  if (usesReps(type) && v.reps.trim() === "") return "回数を入れてください。";
+  if (type === "time_only" && v.seconds.trim() === "") return "時間（秒）を入れてください。";
+  return checkSetValues(type, toFields(type, v));
 }
 
 export function RecordApp({ initial }: { initial: RecordInitial }) {
@@ -254,6 +292,11 @@ export function RecordApp({ initial }: { initial: RecordInitial }) {
     }
   }
 
+  // 「⚙ 設定」で記録方法・刻みを変えた
+  function onExerciseChanged(updated: ExerciseItem) {
+    setExercises((list) => list.map((e) => (e.id === updated.id ? updated : e)));
+  }
+
   async function toggleFavorite(id: string) {
     const ex = exerciseMap.get(id);
     if (!ex) return;
@@ -398,7 +441,7 @@ export function RecordApp({ initial }: { initial: RecordInitial }) {
 
       {selected ? (
         <ExercisePanel
-          key={`${selected.id}:${session.id}`}
+          key={`${selected.id}:${session.id}:${selected.recordType}`}
           exercise={selected}
           previous={previous[selected.id]}
           onRetryPrevious={() => loadPrevious(selected.id, true)}
@@ -411,6 +454,7 @@ export function RecordApp({ initial }: { initial: RecordInitial }) {
           onUpdated={onUpdated}
           onDeleted={onDeleted}
           onChangeExercise={() => selectExercise(null)}
+          onExerciseChanged={onExerciseChanged}
         />
       ) : (
         <ExercisePicker
@@ -467,8 +511,11 @@ export function ExercisePicker({
       (location === "gym" ||
       (e.forHome && (e.equipment === "bodyweight" || homeEquipment === null || homeEquipment.includes(e.equipment)))),
   );
+  // 名前・別名・器具の名前でさがす（全角半角・大文字小文字・ひらがなカタカナ・空白の違いは気にしない）
   const q = query.trim();
-  const matched = q ? usable.filter((e) => e.name.includes(q) || EQUIPMENT_LABEL[e.equipment].includes(q)) : usable;
+  const matched = q
+    ? usable.filter((e) => matchesQuery({ name: e.name, aliases: e.aliases, equipmentLabel: EQUIPMENT_LABEL[e.equipment] }, q))
+    : usable;
   const favorites = matched.filter((e) => e.isFavorite);
   const recent = recentIds
     .map((id) => matched.find((e) => e.id === id))
@@ -483,7 +530,7 @@ export function ExercisePicker({
         type="search"
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        placeholder="名前でさがす（例：スクワット）"
+        placeholder="名前・別名でさがす（例：プレスダウン）"
         className="mt-2 block min-h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-base text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-50"
       />
       {location === "home" && homeEquipment !== null && !homeEquipment.includes("dumbbell") && (
@@ -558,6 +605,7 @@ type Row = {
   id: string; // 送り直しても同じ番号（二重に保存しない）
   weight: string;
   reps: string;
+  seconds: string; // 時間のみ：秒
   rir: number | null;
   sentKey: string | null; // 最後に送ったときの値。値を変えたら新しい番号にする
 };
@@ -577,6 +625,7 @@ export function ExercisePanel({
   onUpdated,
   onDeleted,
   onChangeExercise,
+  onExerciseChanged,
 }: {
   exercise: ExerciseItem;
   previous: Previous | undefined;
@@ -590,19 +639,25 @@ export function ExercisePanel({
   onUpdated: (s: WorkoutSet) => void;
   onDeleted: (id: string, sessionDeleted: boolean) => void;
   onChangeExercise: () => void;
+  onExerciseChanged: (updated: ExerciseItem) => void;
 }) {
+  const type = exercise.recordType;
   const prevLoaded = previous?.status === "ok" || previous?.status === "error";
   const prevSets = previous?.status === "ok" ? previous.sets : [];
-  const firstDefault = exercise.equipment === "bodyweight" ? "0" : "";
+  // 行の初めの値は、同じ記録方法の前回だけから取る（記録方法を変えた種目で、意味の違う値を入れない）
+  const prevSame = prevSets.filter((s) => s.record_type === type);
+  const currentSame = currentSets.filter((s) => s.record_type === type);
+  const firstDefault = exercise.equipment === "bodyweight" && type === "weight_reps" ? "0" : "";
+  const str = (n: number | null) => (n === null ? "" : String(n));
 
   // 表示で k 番目（0始まり）のセットの初めの値
-  function defaultFor(k: number, above: Row | undefined): { weight: string; reps: string } {
-    const p = prevSets[k];
-    if (p) return { weight: String(p.weight_kg), reps: String(p.reps) };
-    if (above) return { weight: above.weight, reps: above.reps };
-    const last = currentSets.at(-1);
-    if (last) return { weight: String(last.weight_kg), reps: String(last.reps) };
-    return { weight: firstDefault, reps: "10" };
+  function defaultFor(k: number, above: Row | undefined): { weight: string; reps: string; seconds: string } {
+    const p = prevSame[k];
+    if (p) return { weight: str(p.weight_kg), reps: str(p.reps), seconds: str(p.duration_sec) };
+    if (above) return { weight: above.weight, reps: above.reps, seconds: above.seconds };
+    const last = currentSame.at(-1);
+    if (last) return { weight: str(last.weight_kg), reps: str(last.reps), seconds: str(last.duration_sec) };
+    return { weight: firstDefault, reps: "10", seconds: "30" };
   }
 
   function makeRows(count: number, keep: Row[] = []): Row[] {
@@ -613,7 +668,7 @@ export function ExercisePanel({
         continue;
       }
       const d = defaultFor(currentSets.length + i, made[i - 1]);
-      made.push({ id: newId(), weight: d.weight, reps: d.reps, rir: null, sentKey: null });
+      made.push({ id: newId(), weight: d.weight, reps: d.reps, seconds: d.seconds, rir: null, sentKey: null });
     }
     return made;
   }
@@ -625,13 +680,14 @@ export function ExercisePanel({
   const [status, setStatus] = useState<SaveStatus>({ kind: "idle" });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
   const saving = status.kind === "saving";
 
   // 前回の記録を読み終わったら、行を作る（セット数は前回と同じ。前回がなければ3）
   //   （表示の途中で1回だけ作る。React の「描画中に state を合わせる」書き方）
   if (open && rows === null && prevLoaded) {
-    const left = prevSets.length - currentSets.length;
-    const count = currentSets.length === 0 ? (prevSets.length > 0 ? Math.min(prevSets.length, MAX_SETS) : 3) : Math.max(left, 1);
+    const left = prevSame.length - currentSets.length;
+    const count = currentSets.length === 0 ? (prevSame.length > 0 ? Math.min(prevSame.length, MAX_SETS) : 3) : Math.max(left, 1);
     setRows(makeRows(count));
   }
 
@@ -646,20 +702,16 @@ export function ExercisePanel({
   function changeRow(i: number, patch: Partial<Row>) {
     setRows((cur) => cur && cur.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   }
-  // 1行目の重さを変えたら、まだ同じ重さだった下の行もいっしょに変える
-  function changeWeight(i: number, v: string) {
+  // 1行目の重さ（時間）を変えたら、まだ同じ値だった下の行もいっしょに変える
+  function changeLinked(i: number, field: "weight" | "seconds", v: string) {
     setRows((cur) => {
       if (!cur) return cur;
-      const old = cur[i].weight;
-      return cur.map((r, j) => (j === i || (i === 0 && j > 0 && r.weight === old) ? { ...r, weight: v } : r));
+      const old = cur[i][field];
+      return cur.map((r, j) => (j === i || (i === 0 && j > 0 && r[field] === old) ? { ...r, [field]: v } : r));
     });
   }
 
-  const problems = (rows ?? []).map((r) => {
-    const w = r.weight.trim() === "" ? NaN : Number(r.weight);
-    const n = r.reps.trim() === "" ? NaN : Number(r.reps);
-    return r.weight.trim() === "" ? "重さを入れてください。" : checkSetValues(w, n, r.rir);
-  });
+  const problems = (rows ?? []).map((r) => inputProblem(type, r));
   const firstProblem = problems.findIndex((p) => p !== null);
 
   // 上の行から1つずつ保存する（番号順にそろえるため）。途中で失敗したら、残りの行は画面に残す
@@ -671,13 +723,12 @@ export function ExercisePanel({
     let savedCount = 0;
     while (remaining.length > 0) {
       const r = remaining[0];
-      const weightKg = round2(Number(r.weight));
-      const reps = Number(r.reps);
-      const key = JSON.stringify([sessionId, exercise.id, weightKg, reps, r.rir, unusual]);
+      const fields = toFields(type, r);
+      const key = JSON.stringify([sessionId, exercise.id, type, fields, unusual]);
       const id = r.sentKey === null || r.sentKey === key ? r.id : newId();
       remaining[0] = { ...r, id, sentKey: key };
       try {
-        const res = await save({ setId: id, exerciseId: exercise.id, weightKg, reps, rir: r.rir, isUnusual: unusual });
+        const res = await save({ setId: id, exerciseId: exercise.id, recordType: type, ...fields, isUnusual: unusual });
         if (!res.ok) throw new Error(res.code);
         onSaved(res.data);
         setJustSavedIds((ids) => [...ids, res.data.id]);
@@ -716,6 +767,24 @@ export function ExercisePanel({
             種目を変える
           </button>
         </div>
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-zinc-600 dark:text-zinc-300">
+          <span>
+            記録方法：<span className="font-bold">{RECORD_TYPE_LABEL[type]}</span>
+            {usesWeight(type) && <span className="ml-2">刻み {round2(exercise.step)}kg</span>}
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowSettings((v) => !v)}
+            disabled={saving}
+            aria-expanded={showSettings}
+            className="min-h-11 rounded-lg border border-zinc-300 px-3 text-sm font-bold text-zinc-700 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200"
+          >
+            ⚙ 設定
+          </button>
+        </div>
+        {showSettings && (
+          <ExerciseSettings exercise={exercise} onClose={() => setShowSettings(false)} onChanged={onExerciseChanged} />
+        )}
 
         {/* 前回の記録（セットごと） */}
         <div className="mt-3 rounded-lg bg-zinc-50 p-3 text-sm dark:bg-zinc-800">
@@ -850,25 +919,58 @@ export function ExercisePanel({
                 </div>
               </div>
 
-              {/* 1行＝1セット */}
-              <div className="mt-3 grid grid-cols-[1.5rem_1fr_auto_3.75rem] items-center gap-x-2 gap-y-1 text-xs text-zinc-500">
+              {/* 1行＝1セット（記録方法で欄が変わる） */}
+              <div className={`mt-3 grid ${gridCols(type)} items-center gap-x-2 gap-y-1 text-xs text-zinc-500`}>
                 <span />
-                <span>{WEIGHT_LABEL[exercise.equipment]}（kg）</span>
-                <span className="text-center">回数</span>
-                <span className="text-center">あと何回</span>
+                {usesWeight(type) && <span>{weightLabel(exercise, type)}（kg）</span>}
+                {usesReps(type) && <span className="text-center">回数</span>}
+                {usesReps(type) && <span className="text-center">あと何回</span>}
+                {type === "time_only" && <span className="text-center">時間（秒）</span>}
               </div>
               <ol className="mt-1 space-y-2">
                 {rows.map((r, i) => (
-                  <li key={r.id} className="grid grid-cols-[1.5rem_1fr_auto_3.75rem] items-center gap-2">
+                  <li key={r.id} className={`grid ${gridCols(type)} items-center gap-2`}>
                     <span className="text-center text-base font-bold text-zinc-500">{currentSets.length + i + 1}</span>
-                    <input
-                      value={r.weight}
-                      onChange={(e) => changeWeight(i, e.target.value.replace(/[^0-9.]/g, ""))}
-                      inputMode="decimal"
-                      disabled={saving}
-                      aria-label={`${currentSets.length + i + 1}セット目の重さ`}
-                      className={`min-h-12 w-full min-w-0 rounded-lg border bg-white px-2 text-center text-xl font-bold text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50 ${problems[i] ? "border-red-400" : "border-zinc-300 dark:border-zinc-700"}`}
-                    />
+                    {usesWeight(type) && (
+                      <input
+                        value={r.weight}
+                        onChange={(e) => changeLinked(i, "weight", e.target.value.replace(/[^0-9.]/g, ""))}
+                        inputMode="decimal"
+                        disabled={saving}
+                        aria-label={`${currentSets.length + i + 1}セット目の${type === "assisted_reps" ? "補助の重さ" : "重さ"}`}
+                        className={`min-h-12 w-full min-w-0 rounded-lg border bg-white px-2 text-center text-xl font-bold text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50 ${problems[i] ? "border-red-400" : "border-zinc-300 dark:border-zinc-700"}`}
+                      />
+                    )}
+                    {type === "time_only" && (
+                      <div className="flex items-center justify-center gap-1">
+                        <SmallBump
+                          label={`${currentSets.length + i + 1}セット目の時間を5秒減らす`}
+                          onClick={() => changeLinked(i, "seconds", String(Math.max(1, (Number(r.seconds) || 5) - 5)))}
+                          disabled={saving}
+                        >
+                          −
+                        </SmallBump>
+                        <label className="flex flex-col items-center">
+                          <input
+                            value={r.seconds}
+                            onChange={(e) => changeLinked(i, "seconds", e.target.value.replace(/[^0-9]/g, ""))}
+                            inputMode="numeric"
+                            disabled={saving}
+                            aria-label={`${currentSets.length + i + 1}セット目の時間（秒）`}
+                            className={`min-h-12 w-20 rounded-lg border bg-white text-center text-xl font-bold text-zinc-900 dark:bg-zinc-800 dark:text-zinc-50 ${problems[i] ? "border-red-400" : "border-zinc-300 dark:border-zinc-700"}`}
+                          />
+                          <span className="text-xs text-zinc-500">{Number(r.seconds) > 0 ? formatDuration(Number(r.seconds)) : ""}</span>
+                        </label>
+                        <SmallBump
+                          label={`${currentSets.length + i + 1}セット目の時間を5秒増やす`}
+                          onClick={() => changeLinked(i, "seconds", String(Math.min(7200, (Number(r.seconds) || 0) + 5)))}
+                          disabled={saving}
+                        >
+                          ＋
+                        </SmallBump>
+                      </div>
+                    )}
+                    {usesReps(type) && (
                     <div className="flex items-center gap-1">
                       <SmallBump
                         label={`${currentSets.length + i + 1}セット目の回数を減らす`}
@@ -893,6 +995,8 @@ export function ExercisePanel({
                         ＋
                       </SmallBump>
                     </div>
+                    )}
+                    {usesReps(type) && (
                     <select
                       value={r.rir === null ? "" : String(r.rir)}
                       onChange={(e) => changeRow(i, { rir: e.target.value === "" ? null : Number(e.target.value) })}
@@ -907,12 +1011,11 @@ export function ExercisePanel({
                         </option>
                       ))}
                     </select>
+                    )}
                   </li>
                 ))}
               </ol>
-              <p className="mt-2 text-xs text-zinc-500">
-                重さは{round2(exercise.step)}kgずつが目安。1行目の重さを変えると、同じ重さの下の行も変わります。「あと何回」＝そのセットのあと、もう何回できそうだったか（0＝限界、もう1回もできない）。わからなければ「—」のまま。
-              </p>
+              <p className="mt-2 text-xs text-zinc-500">{inputHelp(type, exercise.step)}</p>
 
               <div className="mt-3">
                 <UnusualToggle value={unusual} onChange={setUnusual} disabled={saving} />
@@ -965,21 +1068,24 @@ function SetEditor({
   onDone: () => void;
   onUpdated: (s: WorkoutSet) => void;
 }) {
-  const [weight, setWeight] = useState(String(set.weight_kg));
-  const [reps, setReps] = useState(String(set.reps));
+  // 直すときは、そのセットを保存したときの記録方法のまま
+  const type = set.record_type;
+  const str = (n: number | null) => (n === null ? "" : String(n));
+  const [weight, setWeight] = useState(str(set.weight_kg));
+  const [reps, setReps] = useState(str(set.reps));
+  const [seconds, setSeconds] = useState(str(set.duration_sec));
   const [rir, setRir] = useState<number | null>(set.rir);
   const [unusual, setUnusual] = useState(set.is_unusual);
   const [status, setStatus] = useState<SaveStatus>({ kind: "idle" });
   const saving = status.kind === "saving";
-  const w = weight.trim() === "" ? NaN : Number(weight);
-  const r = reps.trim() === "" ? NaN : Number(reps);
-  const problem = weight.trim() === "" ? "重さを入れてください。" : checkSetValues(w, r, rir);
+  const values = { weight, reps, seconds, rir };
+  const problem = inputProblem(type, values);
 
   async function update() {
     if (saving || problem) return;
     setStatus({ kind: "saving" });
     try {
-      const res = await updateSetAction(set.id, { weightKg: round2(w), reps: r, rir, isUnusual: unusual });
+      const res = await updateSetAction(set.id, { recordType: type, ...toFields(type, values), isUnusual: unusual });
       if (!res.ok) return setStatus({ kind: "error", text: errorMessage(res.code) });
       onUpdated(res.data);
       onDone();
@@ -991,9 +1097,14 @@ function SetEditor({
   return (
     <div className="space-y-3 rounded-lg border-2 border-emerald-600 bg-zinc-50 p-3 dark:bg-zinc-800">
       <p className="text-sm font-bold text-zinc-700 dark:text-zinc-200">{index}セット目を直す</p>
-      <Stepper label={WEIGHT_LABEL[exercise.equipment]} unit="kg" value={weight} onChange={setWeight} step={exercise.step} inputMode="decimal" disabled={saving} />
-      <Stepper label="回数" unit="回" value={reps} onChange={setReps} step={1} inputMode="numeric" disabled={saving} />
-      <RirPicker value={rir} onChange={setRir} disabled={saving} />
+      {usesWeight(type) && (
+        <Stepper label={weightLabel(exercise, type)} unit="kg" value={weight} onChange={setWeight} step={exercise.step} inputMode="decimal" disabled={saving} />
+      )}
+      {usesReps(type) && <Stepper label="回数" unit="回" value={reps} onChange={setReps} step={1} inputMode="numeric" disabled={saving} />}
+      {type === "time_only" && (
+        <Stepper label="時間" unit="秒" value={seconds} onChange={setSeconds} step={5} inputMode="numeric" disabled={saving} />
+      )}
+      {usesReps(type) && <RirPicker value={rir} onChange={setRir} disabled={saving} />}
       <UnusualToggle value={unusual} onChange={setUnusual} disabled={saving} />
       {problem && <p className="text-sm text-red-700 dark:text-red-300">{problem}</p>}
       <div className="grid grid-cols-2 gap-2">
@@ -1062,6 +1173,157 @@ function DeleteConfirm({
       </div>
       {status.kind === "error" && (
         <p role="alert" className="mt-2 text-sm text-red-700 dark:text-red-300">
+          {status.text}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// 行の並び（記録方法ごと）
+function gridCols(type: RecordType) {
+  if (type === "time_only") return "grid-cols-[1.5rem_1fr]";
+  if (type === "reps_only") return "grid-cols-[1.5rem_1fr_3.75rem]";
+  return "grid-cols-[1.5rem_1fr_auto_3.75rem]";
+}
+
+function inputHelp(type: RecordType, step: number) {
+  const rir = "「あと何回」＝そのセットのあと、もう何回できそうだったか（0＝限界、もう1回もできない）。わからなければ「—」のまま。";
+  switch (type) {
+    case "time_only":
+      return "時間は秒で入れます（90＝1分30秒）。±で5秒ずつ変わります。1行目を変えると、同じ時間の下の行も変わります。";
+    case "reps_only":
+      return `回数だけを記録します。重りを付けるときは「⚙ 設定」で「重量＋回数」にしてください。${rir}`;
+    case "assisted_reps":
+      return `補助の重さは${round2(step)}kgずつが目安。補助が軽いほど、きつい（自分の力が多い）です。${rir}`;
+    default:
+      return `重さは${round2(step)}kgずつが目安。1行目の重さを変えると、同じ重さの下の行も変わります。${rir}`;
+  }
+}
+
+// =====================================================================
+// この種目の設定：記録方法と重さの刻み（自分だけ。共通の種目でも変えられる）
+// =====================================================================
+function ExerciseSettings({
+  exercise,
+  onClose,
+  onChanged,
+}: {
+  exercise: ExerciseItem;
+  onClose: () => void;
+  onChanged: (updated: ExerciseItem) => void;
+}) {
+  const [type, setType] = useState<RecordType>(exercise.recordType);
+  const [step, setStep] = useState(String(exercise.step));
+  const [status, setStatus] = useState<SaveStatus>({ kind: "idle" });
+  const saving = status.kind === "saving";
+  const stepNum = Number(step);
+  const stepProblem =
+    usesWeight(type) && (step.trim() === "" || !Number.isFinite(stepNum) || stepNum <= 0 || stepNum > 20 || Math.round(stepNum * 100) !== stepNum * 100)
+      ? "刻みは0.01〜20kgで入れてください。"
+      : null;
+
+  async function save() {
+    if (saving || stepProblem) return;
+    // 初めの値と同じなら「自分だけの設定なし」にする
+    const pref = {
+      recordType: type === exercise.baseRecordType ? null : type,
+      // 重さを使わない記録方法にしたときは、刻みは今のまま残す
+      weightStepKg: usesWeight(type) ? (stepNum === exercise.baseStep ? null : stepNum) : exercise.customStep,
+    };
+    setStatus({ kind: "saving" });
+    try {
+      const res = await setExercisePreferenceAction(exercise.id, pref);
+      if (!res.ok) return setStatus({ kind: "error", text: errorMessage(res.code) });
+      onChanged(withPreference(exercise, pref));
+      onClose();
+    } catch {
+      setStatus({ kind: "error", text: errorMessage("failed") });
+    }
+  }
+
+  return (
+    <div className="mt-3 space-y-3 rounded-lg border-2 border-emerald-600 bg-zinc-50 p-3 dark:bg-zinc-800">
+      <p className="text-sm font-bold text-zinc-800 dark:text-zinc-100">この種目の設定（あなただけ）</p>
+      <fieldset>
+        <legend className="text-sm text-zinc-600 dark:text-zinc-300">記録方法</legend>
+        <div className="mt-1 grid gap-2">
+          {RECORD_TYPES.map((t) => (
+            <button
+              key={t}
+              type="button"
+              aria-pressed={type === t}
+              onClick={() => setType(t)}
+              disabled={saving}
+              className={`min-h-12 rounded-lg px-3 py-2 text-left disabled:opacity-50 ${type === t ? "bg-emerald-600 text-white" : "border border-zinc-300 bg-white text-zinc-800 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-100"}`}
+            >
+              <span className="block text-base font-bold">
+                {RECORD_TYPE_LABEL[t]}
+                {t === exercise.baseRecordType && <span className="ml-1 text-xs font-normal">（初めの設定）</span>}
+              </span>
+              <span className="block text-xs">{RECORD_TYPE_HINT[t]}</span>
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      {usesWeight(type) && (
+        <div>
+          <p className="text-sm text-zinc-600 dark:text-zinc-300">
+            重さの刻み（±ボタンで変わる量）<span className="ml-1 text-xs">初めは{round2(exercise.baseStep)}kg</span>
+          </p>
+          <div className="mt-1 flex flex-wrap gap-2">
+            {WEIGHT_STEP_CHOICES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                aria-pressed={stepNum === c}
+                onClick={() => setStep(String(c))}
+                disabled={saving}
+                className={`min-h-11 min-w-14 rounded-lg px-2 text-base font-bold disabled:opacity-50 ${stepNum === c ? "bg-emerald-600 text-white" : "border border-zinc-300 bg-white text-zinc-800 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-100"}`}
+              >
+                {c}
+              </button>
+            ))}
+            <label className="flex items-center gap-1 text-sm text-zinc-600 dark:text-zinc-300">
+              ほか
+              <input
+                value={step}
+                onChange={(e) => setStep(e.target.value.replace(/[^0-9.]/g, ""))}
+                inputMode="decimal"
+                disabled={saving}
+                aria-label="重さの刻み（kg）"
+                className="min-h-11 w-20 rounded-lg border border-zinc-300 bg-white text-center text-base font-bold text-zinc-900 dark:border-zinc-600 dark:bg-zinc-900 dark:text-zinc-50"
+              />
+              kg
+            </label>
+          </div>
+          {stepProblem && <p className="mt-1 text-sm text-red-700 dark:text-red-300">{stepProblem}</p>}
+        </div>
+      )}
+      <p className="text-xs text-zinc-500">変えても、これまでの記録はそのままです。次に入れるセットから変わります。</p>
+      <div className="grid grid-cols-2 gap-2">
+        <button type="button" onClick={save} disabled={saving || !!stepProblem} className="min-h-12 rounded-lg bg-emerald-600 font-bold text-white disabled:opacity-50">
+          {saving ? "保存中…" : "この設定にする"}
+        </button>
+        <button type="button" onClick={onClose} disabled={saving} className="min-h-12 rounded-lg border border-zinc-300 font-bold text-zinc-700 dark:border-zinc-600 dark:text-zinc-200">
+          やめる
+        </button>
+      </div>
+      {(exercise.customRecordType !== null || exercise.customStep !== null) && (
+        <button
+          type="button"
+          onClick={() => {
+            setType(exercise.baseRecordType);
+            setStep(String(exercise.baseStep));
+          }}
+          disabled={saving}
+          className="min-h-11 w-full text-sm text-zinc-500 underline"
+        >
+          初めの設定に戻す（{RECORD_TYPE_LABEL[exercise.baseRecordType]}・{round2(exercise.baseStep)}kg）
+        </button>
+      )}
+      {status.kind === "error" && (
+        <p role="alert" className="text-sm text-red-700 dark:text-red-300">
           {status.text}
         </p>
       )}

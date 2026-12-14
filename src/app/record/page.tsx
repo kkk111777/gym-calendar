@@ -9,12 +9,13 @@ import {
   closeSession,
   fetchRecentSets,
   groupPreviousSessions,
+  SET_COLUMNS,
   toSet,
-  type Equipment,
   type Location,
   type WorkoutSet,
 } from "@/lib/records/workout";
-import { RecordApp, type ExerciseItem, type RecordInitial } from "./record-app";
+import { EXERCISE_COLUMNS, PREFERENCE_COLUMNS, toExerciseItems } from "@/lib/exercises/items";
+import { RecordApp, type RecordInitial } from "./record-app";
 
 export const metadata: Metadata = { title: "筋トレの記録 | Gym Calendar" };
 
@@ -71,17 +72,17 @@ async function RecordLoader() {
     supabase.from("user_settings").select("location, home_equipment").maybeSingle(),
     supabase
       .from("exercises")
-      .select("id, name, equipment, weight_step_kg, for_home, created_by")
+      .select(EXERCISE_COLUMNS)
       .is("archived_at", null)
       .order("created_by", { ascending: true, nullsFirst: true })
       .order("id", { ascending: true }),
-    supabase.from("exercise_preferences").select("exercise_id, weight_step_kg, is_favorite"),
+    supabase.from("exercise_preferences").select(PREFERENCE_COLUMNS),
     // 回の開始時刻の新しい順（過去の回に後から足したセットも、その日の位置に並ぶ）
     fetchRecentSets(supabase, { limit: HISTORY_ROWS }),
     // 一番新しい回は、そのセットも一緒に読む（通信を1回ですませる）
     supabase
       .from("workout_sessions")
-      .select("id, started_at, ended_at, location, workout_sets(id, session_id, exercise_id, set_number, weight_kg, reps, rir, is_unusual, created_at)")
+      .select(`id, started_at, ended_at, location, workout_sets(${SET_COLUMNS})`)
       .order("started_at", { ascending: false })
       .limit(1)
       .maybeSingle(),
@@ -98,19 +99,7 @@ async function RecordLoader() {
     );
   }
 
-  const prefMap = new Map((prefs.data ?? []).map((p) => [String(p.exercise_id), p]));
-  const items: ExerciseItem[] = (exercises.data ?? []).map((e) => {
-    const pref = prefMap.get(String(e.id));
-    return {
-      id: String(e.id),
-      name: String(e.name),
-      equipment: e.equipment as Equipment,
-      step: Number(pref?.weight_step_kg ?? e.weight_step_kg),
-      forHome: Boolean(e.for_home),
-      isOwn: e.created_by !== null,
-      isFavorite: Boolean(pref?.is_favorite),
-    };
-  });
+  const items = toExerciseItems(exercises.data ?? [], prefs.data ?? []);
 
   const recentRows = recent.ok ? recent.data : [];
   const recentIds: string[] = [];

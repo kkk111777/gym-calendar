@@ -346,7 +346,7 @@ export function PastSessionApp({ initial }: { initial: PastInitial }) {
 
       {selected ? (
         <ExercisePanel
-          key={`${selected.id}:${meta.id}:${meta.startedAt}`}
+          key={`${selected.id}:${meta.id}:${meta.startedAt}:${selected.recordType}`}
           exercise={selected}
           previous={previous[selected.id]}
           onRetryPrevious={() => loadPrevious(selected.id, meta, preload, true)}
@@ -368,6 +368,7 @@ export function PastSessionApp({ initial }: { initial: PastInitial }) {
           onUpdated={onUpdated}
           onDeleted={onDeleted}
           onChangeExercise={() => selectExercise(null)}
+          onExerciseChanged={(updated) => setExercises((list) => list.map((e) => (e.id === updated.id ? updated : e)))}
         />
       ) : (
         <ExercisePicker

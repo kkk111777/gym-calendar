@@ -4,7 +4,7 @@
 // 画面から来た値は、ここでもう一度たしかめる（DB の決まりと RLS が最後の守り）。
 import { createClient } from "@/lib/supabase/server";
 import {
-  checkSetValues,
+  cleanSetFields,
   deleteSession,
   fetchRecentSets,
   groupPreviousSessions,
@@ -50,24 +50,19 @@ export async function savePastSetAction(input: PastSessionInput): Promise<Result
   const startedAt = input.startedAt === null ? null : isTime(input.startedAt) ? input.startedAt : undefined;
   const endedAt = input.endedAt === null ? null : isTime(input.endedAt) ? input.endedAt : undefined;
   if (startedAt === undefined || endedAt === undefined) return fail("bad_input");
-  const weightKg = Number(input.weightKg);
-  const reps = Number(input.reps);
-  const rir = input.rir === null || input.rir === undefined ? null : Number(input.rir);
-  if (checkSetValues(weightKg, reps, rir)) return fail("bad_input");
+  const fields = cleanSetFields(input);
+  if (!fields) return fail("bad_input");
 
   const supabase = await loggedInClient();
   if (!supabase) return fail("not_logged_in");
   return savePastSet(supabase, {
+    ...fields,
     setId: input.setId,
     sessionId: input.sessionId,
     startedAt,
     endedAt,
     location,
     exerciseId: input.exerciseId,
-    weightKg,
-    reps,
-    rir,
-    isUnusual: input.isUnusual === true,
   });
 }
 

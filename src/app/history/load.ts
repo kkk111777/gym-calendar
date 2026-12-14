@@ -1,7 +1,7 @@
 // 過去の記録の画面で共通に読むもの（サーバー側だけで使う）
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Equipment, Location } from "@/lib/records/workout";
-import type { ExerciseItem } from "../record/record-app";
+import type { Location } from "@/lib/records/workout";
+import { EXERCISE_COLUMNS, PREFERENCE_COLUMNS, toExerciseItems, type ExerciseItem } from "@/lib/exercises/items";
 
 export type CommonData = {
   timezone: string;
@@ -16,27 +16,14 @@ export async function loadCommon(supabase: SupabaseClient): Promise<CommonData |
     supabase.from("user_settings").select("location, home_equipment").maybeSingle(),
     supabase
       .from("exercises")
-      .select("id, name, equipment, weight_step_kg, for_home, created_by, archived_at")
+      .select(EXERCISE_COLUMNS)
       .order("created_by", { ascending: true, nullsFirst: true })
       .order("id", { ascending: true }),
-    supabase.from("exercise_preferences").select("exercise_id, weight_step_kg, is_favorite"),
+    supabase.from("exercise_preferences").select(PREFERENCE_COLUMNS),
   ]);
   if ([profile, settings, exercises, prefs].some((r) => r.error)) return null;
 
-  const prefMap = new Map((prefs.data ?? []).map((p) => [String(p.exercise_id), p]));
-  const items: ExerciseItem[] = (exercises.data ?? []).map((e) => {
-    const pref = prefMap.get(String(e.id));
-    return {
-      id: String(e.id),
-      name: String(e.name),
-      equipment: e.equipment as Equipment,
-      step: Number(pref?.weight_step_kg ?? e.weight_step_kg),
-      forHome: Boolean(e.for_home),
-      isOwn: e.created_by !== null,
-      isFavorite: Boolean(pref?.is_favorite),
-      archived: e.archived_at !== null,
-    };
-  });
+  const items: ExerciseItem[] = toExerciseItems(exercises.data ?? [], prefs.data ?? []);
   const settingsLocation = settings.data?.location as "gym" | "home" | "both" | undefined;
   return {
     timezone: String(profile.data?.timezone ?? "Asia/Tokyo"),
