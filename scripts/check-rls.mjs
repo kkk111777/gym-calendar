@@ -108,6 +108,7 @@ const condIds = { c1: [], c2: [] }; // 手順9-4のテストで作った体調�
 const actIds = { c1: [], c2: [] }; // 手順9-5のテストで作った運動記録（後で消す）
 const settingsBackup = { saved: false, row: null }; // 手順10：アカウント2の設定（後で元に戻す）
 const ownIds = { c1: [], c2: [] }; // 種目の追加A：テストで作った自分の種目（後で消す）
+const cal = { c1Events: [], c1Series: [], c2Events: [], c2Sessions: [] }; // フェーズ2：テストで作った予定・記録（後で消す）
 
 async function main() {
   const u1 = await signIn(c1, 1);
@@ -775,6 +776,116 @@ async function main() {
     check(del2.ok && del2.data.deleted === true, "記録がない種目は消せる");
   }
 
+  console.log("\n[16] カレンダー（フェーズ2 手順2-1）：予定・繰り返し・記録とのつなぎ");
+  {
+    // 2000年1月を使う（本当の記録とまざらない）。2000-01-05＝水、2000-01-10＝月
+    const pastGym = async (client, list, start, end, location = "gym") => {
+      const sid = crypto.randomUUID();
+      list.push(sid);
+      const r = await savePastSet(client, { setId: crypto.randomUUID(), sessionId: sid, startedAt: start, endedAt: end,
+        location, exerciseId: COMMON_BENCH, recordType: "weight_reps", weightKg: 40, reps: 10, durationSec: null, rir: null, isUnusual: false });
+      return r.ok ? sid : null;
+    };
+    const linkOf = async (client, sid) =>
+      (await client.from("workout_sessions").select("calendar_event_id, calendar_series_id, calendar_occurrence_date, calendar_link_mode").eq("id", sid).single()).data;
+
+    const ev1 = await c1.from("calendar_events").insert({ kind: "gym", title: `${tag}_予定`, all_day: false,
+      starts_at: "2000-01-10T18:00:00+09:00", ends_at: "2000-01-10T19:00:00+09:00" }).select("id").single();
+    check(!ev1.error, "アカウント1：予定を足せる", ev1.error?.message);
+    if (ev1.data) cal.c1Events.push(ev1.data.id);
+    const se1 = await c1.from("calendar_series").insert({ kind: "gym", title: `${tag}_毎週`, weekdays: [3],
+      start_local_time: "18:00", duration_min: 60, starts_on: "2000-01-05", until_on: "2000-01-26" }).select("id, timezone").single();
+    check(!se1.error && !!se1.data?.timezone, "アカウント1：毎週の予定を足せる（時間帯は設定から入る）", se1.error?.message);
+    if (se1.data) cal.c1Series.push(se1.data.id);
+    const evId = ev1.data?.id;
+    const seId = se1.data?.id;
+    if (!evId || !seId) throw new Error("カレンダーのテスト用の予定が作れませんでした（2-1のSQLを実行しましたか）");
+
+    // 未ログイン
+    check(blocked(await anon.from("calendar_events").select("id")), "未ログイン：予定を見られない");
+    check(blocked(await anon.from("calendar_series").select("id")), "未ログイン：繰り返しを見られない");
+    check(!!(await anon.from("calendar_events").insert({ kind: "gym", title: "x", all_day: false,
+      starts_at: "2000-01-11T10:00:00Z", ends_at: "2000-01-11T11:00:00Z" })).error, "未ログイン：予定を足せない");
+    check(blocked(await anon.from("calendar_events").update({ title: "x" }).eq("id", evId).select("id")), "未ログイン：予定を直せない");
+    check(blocked(await anon.from("calendar_events").delete().eq("id", evId).select("id")), "未ログイン：予定を消せない");
+    check(!!(await anon.rpc("calendar_items", { p_from: "2000-01-01", p_to: "2000-01-31" })).error, "未ログイン：カレンダーの表示を呼べない");
+    check(!!(await anon.rpc("link_workout_session", { p_session_id: crypto.randomUUID(), p_event_id: evId, p_series_id: null, p_occurrence_date: null })).error,
+      "未ログイン：記録と予定をつなげない");
+
+    // アカウント1：自分の記録が自動でつながる
+    const s10 = await pastGym(c1, pastSessions, "2000-01-10T19:30:00+09:00", "2000-01-10T20:30:00+09:00");
+    let L = s10 ? await linkOf(c1, s10) : null;
+    check(L?.calendar_event_id === evId && L?.calendar_link_mode === "auto", "アカウント1：同じ日のジム記録が予定に自動でつながる", JSON.stringify(L));
+    const s12 = await pastGym(c1, pastSessions, "2000-01-12T18:20:00+09:00", "2000-01-12T19:00:00+09:00");
+    L = s12 ? await linkOf(c1, s12) : null;
+    check(L?.calendar_series_id === seId && L?.calendar_occurrence_date === "2000-01-12", "アカウント1：毎週の回（番号＋日付）に自動でつながる", JSON.stringify(L));
+    const items = await c1.rpc("calendar_items", { p_from: "2000-01-01", p_to: "2000-01-31" });
+    const mine = (items.data ?? []).filter((i) => i.title?.startsWith(tag));
+    const st = (od, ev) => mine.find((i) => (ev ? i.event_id === ev : i.occurrence_date === od))?.status;
+    check(!items.error && st(null, evId) === "done" && st("2000-01-05") === "skipped" && st("2000-01-12") === "done" && st("2000-01-19") === "skipped",
+      "アカウント1：表示の状態（完了・未実施）が正しい", items.error?.message ?? JSON.stringify(mine.map((i) => [i.occurrence_date, i.status])));
+
+    // アカウント2：見えない・直せない・消せない・つなげない
+    check(blocked(await c2.from("calendar_events").select("id").eq("id", evId)), "アカウント2：アカウント1の予定が見えない");
+    check(blocked(await c2.from("calendar_series").select("id").eq("id", seId)), "アカウント2：アカウント1の繰り返しが見えない");
+    check(blocked(await c2.from("calendar_events").update({ title: "乗っ取り" }).eq("id", evId).select("id")), "アカウント2：アカウント1の予定を直せない");
+    check(blocked(await c2.from("calendar_series").update({ title: "乗っ取り" }).eq("id", seId).select("id")), "アカウント2：アカウント1の繰り返しを直せない");
+    check(blocked(await c2.from("calendar_events").delete().eq("id", evId).select("id")), "アカウント2：アカウント1の予定を消せない");
+    check(blocked(await c2.from("calendar_series").delete().eq("id", seId).select("id")), "アカウント2：アカウント1の繰り返しを消せない");
+    check(!!(await c2.from("calendar_events").insert({ user_id: u1, kind: "gym", title: "x", all_day: false,
+      starts_at: "2000-01-11T10:00:00Z", ends_at: "2000-01-11T11:00:00Z" })).error, "アカウント2：アカウント1の名前で予定を足せない");
+    check(!!(await c2.from("calendar_events").insert({ series_id: seId, occurrence_date: "2000-01-19", cancelled: true })).error,
+      "アカウント2：アカウント1の繰り返しに「この回だけ削除」を足せない");
+    const it2 = await c2.rpc("calendar_items", { p_from: "2000-01-01", p_to: "2000-01-31" });
+    check(!it2.error && !(it2.data ?? []).some((i) => i.title?.startsWith(tag)), "アカウント2：表示にアカウント1の予定が出ない", it2.error?.message);
+    const u2s = await pastGym(c2, cal.c2Sessions, "2000-01-10T18:10:00+09:00", "2000-01-10T19:00:00+09:00");
+    L = u2s ? await linkOf(c2, u2s) : null;
+    check(!!u2s && L?.calendar_event_id === null, "アカウント2：同じ日時の自分の記録が、アカウント1の予定に自動でつながらない", JSON.stringify(L));
+    check(!!(await c2.rpc("link_workout_session", { p_session_id: u2s, p_event_id: evId, p_series_id: null, p_occurrence_date: null })).error,
+      "アカウント2：自分の記録をアカウント1の予定に手でつなげない");
+    check(!!(await c2.from("workout_sessions").update({ calendar_event_id: evId, calendar_link_mode: "manual" }).eq("id", u2s)).error,
+      "アカウント2：直接書きかえてもアカウント1の予定につなげない");
+    check(!!(await c2.from("workout_sessions").update({ calendar_series_id: seId, calendar_occurrence_date: "2000-01-12", calendar_link_mode: "manual" }).eq("id", u2s)).error,
+      "アカウント2：直接書きかえてもアカウント1の繰り返しにつなげない");
+    check(!!(await c2.rpc("unlink_workout_session", { p_session_id: s10 })).error, "アカウント2：アカウント1の記録のつながりを外せない");
+    check(!!(await c2.rpc("calendar_split_series", { p_series_id: seId, p_from: "2000-01-19", p_new_id: crypto.randomUUID(), p_title: "x", p_memo: null,
+      p_all_day: false, p_weekdays: [1], p_start_local_time: "10:00", p_duration_min: 60, p_until_on: null })).error,
+      "アカウント2：アカウント1の繰り返しを「以降すべて」変更できない");
+    await c2.rpc("calendar_end_series", { p_series_id: seId, p_from: "2000-01-19" });
+    await c2.rpc("calendar_refresh", { p_user: u1, p_dates: ["2000-01-10"] });
+    const seNow = await c1.from("calendar_series").select("until_on, title").eq("id", seId).single();
+    L = s10 ? await linkOf(c1, s10) : null;
+    check(seNow.data?.until_on === "2000-01-26" && seNow.data?.title === `${tag}_毎週` && L?.calendar_event_id === evId,
+      "アカウント2が何をしても、アカウント1の予定・つながりは変わらない", JSON.stringify([seNow.data, L]));
+    // アカウント2は自分の予定なら扱える
+    const ev2 = await c2.from("calendar_events").insert({ kind: "busy", title: `${tag}_2`, all_day: true, start_date: "2000-01-11", end_date: "2000-01-11" }).select("id").single();
+    if (ev2.data) cal.c2Events.push(ev2.data.id);
+    check(!ev2.error, "アカウント2：自分の予定は足せる", ev2.error?.message);
+
+    // アカウント1：手でつなぐ・外す・この回だけ削除・予定を消す
+    const h19 = await pastGym(c1, pastSessions, "2000-01-19T07:00:00+09:00", "2000-01-19T08:00:00+09:00", "home");
+    L = h19 ? await linkOf(c1, h19) : null;
+    check(L?.calendar_series_id === null, "アカウント1：自宅の記録は自動でつながらない");
+    const lk = await c1.rpc("link_workout_session", { p_session_id: h19, p_event_id: null, p_series_id: seId, p_occurrence_date: "2000-01-19" });
+    L = h19 ? await linkOf(c1, h19) : null;
+    check(!lk.error && L?.calendar_link_mode === "manual" && L?.calendar_occurrence_date === "2000-01-19", "アカウント1：自宅の記録を手でつなげる", lk.error?.message);
+    const bad = await c1.rpc("link_workout_session", { p_session_id: h19, p_event_id: evId, p_series_id: null, p_occurrence_date: null });
+    check(!!bad.error && /calendar_link_invalid/.test(bad.error.message), "アカウント1：別の日の予定には手でつなげない", bad.error?.message);
+    const cx = await c1.from("calendar_events").insert({ series_id: seId, occurrence_date: "2000-01-19", cancelled: true }).select("id").single();
+    if (cx.data) cal.c1Events.push(cx.data.id);
+    L = h19 ? await linkOf(c1, h19) : null;
+    check(!cx.error && L?.calendar_series_id === null && L?.calendar_link_mode === "off", "アカウント1：手でつないだ回を「この回だけ削除」すると off", cx.error?.message ?? JSON.stringify(L));
+    const up = await c1.from("calendar_events").update({ title: `${tag}_予定（脚）` }).eq("id", evId).select("id");
+    check(!up.error && up.data?.length === 1, "アカウント1：自分の予定を直せる", up.error?.message);
+    const del = await c1.from("calendar_events").delete().eq("id", evId).select("id");
+    L = s10 ? await linkOf(c1, s10) : null;
+    check(!del.error && del.data?.length === 1 && L && L.calendar_event_id === null && L.calendar_link_mode === "auto",
+      "アカウント1：予定を消すと、記録は残ってつながりだけ外れる", del.error?.message ?? JSON.stringify(L));
+    const ds = await c1.from("calendar_series").delete().eq("id", seId).select("id");
+    L = s12 ? await linkOf(c1, s12) : null;
+    check(!ds.error && ds.data?.length === 1 && L && L.calendar_series_id === null, "アカウント1：繰り返しを消すと、記録は残ってつながりだけ外れる", ds.error?.message);
+  }
+
   console.log("\n[9] アカウント1の記録が無事か");
   const checks = [
     ["exercises", made.exercise, (r) => r.name === tag && r.equipment === "dumbbell" && r.archived_at === null],
@@ -792,6 +903,14 @@ async function main() {
 
 async function cleanup() {
   console.log("\n[後片付け] テストで作った記録を消す");
+  // フェーズ2：カレンダーのテスト（予定・繰り返し・アカウント2の記録）
+  for (const [n, c, table, ids] of [[1, c1, "calendar_events", cal.c1Events], [1, c1, "calendar_series", cal.c1Series],
+    [2, c2, "calendar_events", cal.c2Events], [2, c2, "workout_sessions", cal.c2Sessions]]) {
+    if (!ids.length) continue;
+    await c.from(table).delete().in("id", ids);
+    const left = await c.from(table).select("id").in("id", ids);
+    check(left.data?.length === 0, `${table}（カレンダーテスト・アカウント${n}）：消した`);
+  }
   // 手順9-5：運動記録
   for (const [n, c, ids] of [[1, c1, actIds.c1], [2, c2, actIds.c2]]) {
     if (!ids.length) continue;
