@@ -18,6 +18,7 @@ function toRow(r: Record<string, unknown>): CalendarRow {
     eventId: (r.event_id as string | null) ?? null,
     seriesId: (r.series_id as string | null) ?? null,
     occurrenceDate: (r.occurrence_date as string | null) ?? null,
+    isOverride: Boolean(r.is_override),
     kind: r.kind as CalendarRow["kind"],
     title: String(r.title ?? ""),
     memo: (r.memo as string | null) ?? null,

@@ -13,6 +13,7 @@ export type CalendarRow = {
   eventId: string | null;
   seriesId: string | null;
   occurrenceDate: string | null;
+  isOverride: boolean; // 繰り返しの「この回だけ変更」した回
   kind: "gym" | "busy";
   title: string;
   memo: string | null;
@@ -67,8 +68,25 @@ export type Entry = {
   detail: EntryDetail;
 };
 
+// 予定を直す・動かす・消すときに使う番号（予定のときだけ）
+export type PlanRef = {
+  source: "single" | "series";
+  eventId: string | null;
+  seriesId: string | null;
+  occurrenceDate: string | null;
+  kind: "gym" | "busy";
+  title: string;
+  memo: string | null;
+  allDay: boolean;
+  startsAt: string | null;
+  endsAt: string | null;
+  startDate: string;
+  endDate: string;
+};
+
 export type EntryDetail = {
   heading: string;
+  ref: PlanRef | null;
   memo: string | null;
   plan: { allDay: boolean; startsAt: string | null; endsAt: string | null; startDate: string; endDate: string } | null;
   session: SessionRow | null;
@@ -117,6 +135,20 @@ export function buildEntries(rows: CalendarRow[], sessions: SessionRow[], activi
       end: r.allDay ? addDays(r.endDate, 1) : r.endsAt,
       detail: {
         heading: `${style.label}：${r.title}`,
+        ref: {
+          source: r.source,
+          eventId: r.eventId,
+          seriesId: r.seriesId,
+          occurrenceDate: r.occurrenceDate,
+          kind: r.kind,
+          title: r.title,
+          memo: r.memo,
+          allDay: r.allDay,
+          startsAt: r.startsAt,
+          endsAt: r.endsAt,
+          startDate: r.startDate,
+          endDate: r.endDate,
+        },
         memo: r.memo,
         plan: { allDay: r.allDay, startsAt: r.startsAt, endsAt: r.endsAt, startDate: r.startDate, endDate: r.endDate },
         session,
@@ -138,7 +170,7 @@ export function buildEntries(rows: CalendarRow[], sessions: SessionRow[], activi
       allDay: false,
       start: s.startedAt,
       end,
-      detail: { heading: style.label, memo: null, plan: null, session: s, activity: null, linkMode: null },
+      detail: { heading: style.label, ref: null, memo: null, plan: null, session: s, activity: null, linkMode: null },
     });
   }
 
@@ -151,10 +183,15 @@ export function buildEntries(rows: CalendarRow[], sessions: SessionRow[], activi
       allDay: true,
       start: a.doneOn,
       end: addDays(a.doneOn, 1),
-      detail: { heading: `${style.label}：${a.name}`, memo: null, plan: null, session: null, activity: a, linkMode: null },
+      detail: { heading: `${style.label}：${a.name}`, ref: null, memo: null, plan: null, session: null, activity: a, linkMode: null },
     });
   }
   return out;
+}
+
+// ドラッグで動かせるもの：予定だけ（完了した予定・記録・運動記録は動かさない）
+export function isDraggable(e: Entry) {
+  return e.detail.ref !== null && (e.type === "planned" || e.type === "skipped" || e.type === "busy");
 }
 
 // 表示の切り替え（最後に見ていた表示をブラウザに覚えておく）

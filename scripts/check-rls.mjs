@@ -6,6 +6,7 @@
 // 手順9-3で、体重・体組成（身長・生年月・性別、1日1件の更新、筋肉の指標）の確認を足した。
 // 手順9-4で、体調（前日チェック1日1つ・上書きの許し・ジムの後は自分の終えた回だけ）の確認を足した。
 // 手順9-5で、運動記録（標準の種類・自由入力・自動変換・二重登録の防止・未来の日付）の確認を足した。
+// フェーズ2 手順2-1でカレンダー（[16]）、手順2-3で予定の追加・直す・動かす・消す・元に戻す（[17]）の確認を足した。
 //
 // 使い方（gym-calendar フォルダで）：
 //   node --env-file=.env.local --env-file=.env.test.local scripts/check-rls.mjs
@@ -48,6 +49,15 @@ import {
   setOwnExerciseArchived,
   updateOwnExercise,
 } from "../src/lib/exercises/own.ts";
+import {
+  createPlan,
+  deletePlan,
+  editPlan,
+  findPlanOverlaps,
+  getSeries,
+  movePlan,
+  undoMove,
+} from "../src/lib/calendar/plans.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -884,6 +894,156 @@ async function main() {
     const ds = await c1.from("calendar_series").delete().eq("id", seId).select("id");
     L = s12 ? await linkOf(c1, s12) : null;
     check(!ds.error && ds.data?.length === 1 && L && L.calendar_series_id === null, "アカウント1：繰り返しを消すと、記録は残ってつながりだけ外れる", ds.error?.message);
+  }
+
+
+  console.log("\n[17] 予定の追加・直す・動かす・消す・元に戻す（フェーズ2 手順2-3）");
+  {
+    // 2000年2月を使う（本当の予定とまざらない）。2000-02-07＝月
+    const TZ = "Asia/Tokyo";
+    const form = (o) => ({ kind: "gym", title: `${tag}_2-3`, memo: "", allDay: false, date: "2000-02-08", startTime: "18:00",
+      durationMin: 60, endDate: "2000-02-08", repeat: false, weekdays: [2], startsOn: "2000-02-08", untilOn: null, ...o });
+    const items = async (client) => {
+      const r = await client.rpc("calendar_items", { p_from: "2000-02-01", p_to: "2000-02-29" });
+      return (r.data ?? []).filter((i) => i.title?.startsWith(tag)).map((i) => [i.source, i.event_id, i.occurrence_date, i.title, i.starts_at, i.ends_at, i.status]);
+    };
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+    // 1回だけの予定：同じ番号で2回送っても1件
+    const one = crypto.randomUUID();
+    cal.c1Events.push(one);
+    const p1 = await createPlan(c1, one, form({}), TZ);
+    const p2 = await createPlan(c1, one, form({}), TZ);
+    const cnt = await c1.from("calendar_events").select("id").eq("id", one);
+    check(p1.ok && p2.ok && cnt.data?.length === 1, "アカウント1：予定を足せる。2回送っても1件", JSON.stringify([p1, p2]));
+
+    // 繰り返し（月・水・金、終了日なし）
+    const se = crypto.randomUUID();
+    cal.c1Series.push(se);
+    const ps = await createPlan(c1, se, form({ repeat: true, weekdays: [1, 3, 5], startsOn: "2000-02-07", title: `${tag}_毎週` }), TZ);
+    const sr = await getSeries(c1, se);
+    check(ps.ok && sr.ok && JSON.stringify(sr.data.weekdays) === "[1,3,5]" && sr.data.untilOn === null, "アカウント1：複数の曜日・終了日なしの繰り返しを足せる", JSON.stringify(sr));
+
+    // 記録（2/9 水 のジム）と運動記録：予定をどう変えても中身が変わらないこと
+    const sid = crypto.randomUUID();
+    pastSessions.push(sid);
+    const sv = await savePastSet(c1, { setId: crypto.randomUUID(), sessionId: sid, startedAt: "2000-02-09T18:05:00+09:00", endedAt: "2000-02-09T19:00:00+09:00",
+      location: "gym", exerciseId: COMMON_BENCH, recordType: "weight_reps", weightKg: 40, reps: 10, durationSec: null, rir: null, isUnusual: false });
+    const act = crypto.randomUUID();
+    actIds.c1.push(act);
+    await saveActivity(c1, { id: act, doneOn: "2000-02-09", code: "running", customName: null, customGroup: null, minutes: 30, intensity: 2 });
+    const recordOf = async () => {
+      const w = await c1.from("workout_sessions").select("id, started_at, ended_at, location, workout_sets(id, weight_kg, reps)").eq("id", sid).single();
+      const a = await c1.from("activities").select("id, done_on, minutes, intensity").eq("id", act).single();
+      return JSON.stringify([w.data?.started_at, w.data?.ended_at, w.data?.location, (w.data?.workout_sets ?? []).length, a.data]);
+    };
+    const rec0 = await recordOf();
+    const lk = await c1.from("workout_sessions").select("calendar_series_id, calendar_occurrence_date").eq("id", sid).single();
+    check(sv.ok && lk.data?.calendar_series_id === se && lk.data?.calendar_occurrence_date === "2000-02-09", "（準備）2/9のジム記録が繰り返しの回に自動でつながる", JSON.stringify(lk.data));
+
+    // 重なり
+    const ov1 = await findPlanOverlaps(c1, { kind: "gym", type: "once", allDay: false, date: "2000-02-08", endDate: "2000-02-08", startTime: "18:30", durationMin: 30 }, {}, TZ, "2000-02-01");
+    check(ov1.ok && ov1.data.length === 1, "重なりを見つける（2/8 18:30）", JSON.stringify(ov1));
+    const ov2 = await findPlanOverlaps(c1, { kind: "gym", type: "once", allDay: false, date: "2000-02-08", endDate: "2000-02-08", startTime: "19:00", durationMin: 30 }, {}, TZ, "2000-02-01");
+    check(ov2.ok && ov2.data.length === 0, "終了＝次の開始（19:00）は重なりではない");
+    const ov3 = await findPlanOverlaps(c1, { kind: "gym", type: "once", allDay: false, date: "2000-02-08", endDate: "2000-02-08", startTime: "18:30", durationMin: 30 }, { eventId: one }, TZ, "2000-02-01");
+    check(ov3.ok && ov3.data.length === 0, "直している予定自身とは重ならない");
+    const ov4 = await findPlanOverlaps(c2, { kind: "gym", type: "once", allDay: false, date: "2000-02-08", endDate: "2000-02-08", startTime: "18:30", durationMin: 30 }, {}, TZ, "2000-02-01");
+    check(ov4.ok && ov4.data.length === 0, "アカウント2の重なりの確認に、アカウント1の予定は出ない");
+
+    // アカウント2：見えない・直せない・動かせない・消せない・戻せない
+    check(!(await getSeries(c2, se)).ok, "アカウント2：アカウント1の繰り返しを読めない");
+    const e2 = await editPlan(c2, { source: "single", eventId: one }, "this", form({ title: "乗っ取り" }), crypto.randomUUID(), TZ);
+    check(!e2.ok, "アカウント2：アカウント1の予定を直せない", JSON.stringify(e2));
+    const e3 = await editPlan(c2, { source: "series", seriesId: se, occurrenceDate: "2000-02-14", eventId: null }, "this", form({ title: "乗っ取り", date: "2000-02-14" }), crypto.randomUUID(), TZ);
+    check(!e3.ok, "アカウント2：アカウント1の繰り返しに「この予定のみ」の変更を作れない", JSON.stringify(e3));
+    const e4 = await editPlan(c2, { source: "series", seriesId: se, occurrenceDate: "2000-02-14", eventId: null }, "following", form({ title: "乗っ取り", repeat: true, weekdays: [2] }), crypto.randomUUID(), TZ);
+    check(!e4.ok, "アカウント2：アカウント1の繰り返しを「以降すべて」変えられない");
+    await editPlan(c2, { source: "series", seriesId: se, occurrenceDate: "2000-02-14", eventId: null }, "all", form({ title: "乗っ取り", repeat: true, weekdays: [2], startsOn: "2000-02-07" }), crypto.randomUUID(), TZ);
+    const m2 = await movePlan(c2, { source: "single", eventId: one }, "this", "2000-02-10", "07:00", crypto.randomUUID(), TZ);
+    check(!m2.ok, "アカウント2：アカウント1の予定を動かせない");
+    const m3 = await movePlan(c2, { source: "series", seriesId: se, occurrenceDate: "2000-02-14", eventId: null }, "all", "2000-02-15", "07:00", crypto.randomUUID(), TZ);
+    check(!m3.ok, "アカウント2：アカウント1の繰り返しを動かせない");
+    await deletePlan(c2, { source: "single", eventId: one }, "this", crypto.randomUUID());
+    await deletePlan(c2, { source: "series", seriesId: se, occurrenceDate: "2000-02-14", eventId: null }, "following", crypto.randomUUID());
+    await deletePlan(c2, { source: "series", seriesId: se, occurrenceDate: "2000-02-14", eventId: null }, "all", crypto.randomUUID());
+    const snap1 = await c1.rpc("calendar_series_snapshot", { p_series_id: se });
+    check(!snap1.error, "アカウント1：繰り返しの写しを取れる", snap1.error?.message);
+    check(!!(await c2.rpc("calendar_series_snapshot", { p_series_id: se })).error, "アカウント2：アカウント1の繰り返しの写しを取れない");
+    const evil = JSON.parse(JSON.stringify(snap1.data ?? {}));
+    if (evil.series) evil.series.title = "乗っ取り";
+    const u2 = await undoMove(c2, { type: "series", snapshot: evil, removeId: null });
+    check(!u2.ok, "アカウント2：アカウント1の写しで「元に戻す」（書きかえ）ができない");
+    check(!!(await anon.rpc("calendar_series_snapshot", { p_series_id: se })).error, "未ログイン：写しを取れない");
+    check(!!(await anon.rpc("calendar_restore_series", { p_snapshot: snap1.data, p_remove_series_id: null })).error, "未ログイン：元に戻すを使えない");
+    const base = await items(c1);
+    check(base.length > 0 && (await getSeries(c1, se)).data?.title === `${tag}_毎週` && (await c1.from("calendar_events").select("title").eq("id", one).single()).data?.title === `${tag}_2-3`,
+      "アカウント2が何をしても、アカウント1の予定は変わらない");
+
+    // アカウント1：この予定のみ（直す）→ 1回分だけ変わる
+    const exId = crypto.randomUUID();
+    cal.c1Events.push(exId);
+    const t1 = await editPlan(c1, { source: "series", seriesId: se, occurrenceDate: "2000-02-11", eventId: null }, "this",
+      form({ title: `${tag}_毎週（遅め）`, date: "2000-02-11", startTime: "20:00" }), exId, TZ);
+    const t1b = await editPlan(c1, { source: "series", seriesId: se, occurrenceDate: "2000-02-11", eventId: null }, "this",
+      form({ title: `${tag}_毎週（遅め）`, date: "2000-02-11", startTime: "20:00" }), exId, TZ);
+    const exRows = await c1.from("calendar_events").select("id").eq("series_id", se).eq("occurrence_date", "2000-02-11");
+    check(t1.ok && t1b.ok && exRows.data?.length === 1, "この予定のみ直せる。2回送っても例外は1つ", JSON.stringify([t1, t1b]));
+
+    // 動かす → 元に戻す（1回だけの予定）
+    const before1 = await items(c1);
+    const mv1 = await movePlan(c1, { source: "single", eventId: one }, "this", "2000-02-10", "07:00", crypto.randomUUID(), TZ);
+    const moved = await c1.from("calendar_events").select("starts_at, ends_at").eq("id", one).single();
+    check(mv1.ok && Date.parse(moved.data?.starts_at) === Date.parse("2000-02-10T07:00:00+09:00") && Date.parse(moved.data?.ends_at) - Date.parse(moved.data?.starts_at) === 3600000,
+      "1回だけの予定を動かせる（長さはそのまま）", JSON.stringify([mv1, moved.data]));
+    const un1 = mv1.ok ? await undoMove(c1, mv1.data) : { ok: false };
+    check(un1.ok && same(await items(c1), before1), "元に戻すと、前とまったく同じ", JSON.stringify(un1));
+
+    // 動かす → 元に戻す（繰り返し：この予定のみ・以降すべて・すべて）
+    for (const [scope, occ, to, time] of [["this", "2000-02-14", "2000-02-15", "07:00"], ["following", "2000-02-16", "2000-02-17", "19:00"], ["all", "2000-02-07", "2000-02-08", "06:00"]]) {
+      const b = await items(c1);
+      const nid = crypto.randomUUID();
+      cal.c1Series.push(nid);
+      cal.c1Events.push(nid);
+      const mv = await movePlan(c1, { source: "series", seriesId: se, occurrenceDate: occ, eventId: null }, scope, to, time, nid, TZ);
+      check(mv.ok && !same(await items(c1), b), `繰り返しを「${scope}」で動かせる`, JSON.stringify(mv));
+      const un = mv.ok ? await undoMove(c1, mv.data) : { ok: false };
+      check(un.ok && same(await items(c1), b), `「${scope}」で動かしたあと、元に戻すと前とまったく同じ`, JSON.stringify(un));
+    }
+    check(await recordOf() === rec0, "動かす・戻すを何回しても、筋トレの記録と運動記録の中身は変わらない");
+
+    // 以降すべてを直す（曜日を火・木に、20時から）
+    const fid = crypto.randomUUID();
+    cal.c1Series.push(fid);
+    const fo = await editPlan(c1, { source: "series", seriesId: se, occurrenceDate: "2000-02-21", eventId: null }, "following",
+      form({ repeat: true, weekdays: [2, 4], startTime: "20:00", title: `${tag}_毎週` }), fid, TZ);
+    const old = await getSeries(c1, se);
+    const nw = await getSeries(c1, fid);
+    check(fo.ok && old.data?.untilOn === "2000-02-20" && nw.data?.startsOn === "2000-02-21" && JSON.stringify(nw.data?.weekdays) === "[2,4]",
+      "以降すべてを直すと、前の回はそのまま・その回から新しい決まり", JSON.stringify([fo, old.data?.untilOn, nw.data]));
+    const lk2 = await c1.from("workout_sessions").select("calendar_series_id").eq("id", sid).single();
+    check(lk2.data?.calendar_series_id === se, "その回より前の記録（2/9）のつながりは変わらない");
+
+    // すべてを直す（名前だけ）
+    const al = await editPlan(c1, { source: "series", seriesId: fid, occurrenceDate: "2000-02-22", eventId: null }, "all",
+      form({ repeat: true, weekdays: [2, 4], startTime: "20:00", title: `${tag}_毎週（新）`, startsOn: "2000-02-21" }), crypto.randomUUID(), TZ);
+    check(al.ok && (await getSeries(c1, fid)).data?.title === `${tag}_毎週（新）`, "すべてを直せる");
+
+    // 消す：この予定のみ → 以降すべて → すべて。記録は残る
+    const cx = crypto.randomUUID();
+    cal.c1Events.push(cx);
+    const d1 = await deletePlan(c1, { source: "series", seriesId: se, occurrenceDate: "2000-02-07", eventId: null }, "this", cx);
+    const it1 = await items(c1);
+    check(d1.ok && !it1.some((i) => i[2] === "2000-02-07"), "この予定のみ消せる（その回が出なくなる）");
+    const d2 = await deletePlan(c1, { source: "series", seriesId: fid, occurrenceDate: "2000-02-24", eventId: null }, "following", crypto.randomUUID());
+    check(d2.ok && (await getSeries(c1, fid)).data?.untilOn === "2000-02-23", "以降すべて消せる（前の回は残る）");
+    const d3 = await deletePlan(c1, { source: "series", seriesId: se, occurrenceDate: "2000-02-09", eventId: null }, "all", crypto.randomUUID());
+    check(d3.ok && !(await getSeries(c1, se)).ok, "すべて消せる");
+    const d4 = await deletePlan(c1, { source: "single", eventId: one }, "this", crypto.randomUUID());
+    check(d4.ok && (await c1.from("calendar_events").select("id").eq("id", one)).data?.length === 0, "1回だけの予定を消せる");
+    const lk3 = await c1.from("workout_sessions").select("calendar_series_id, calendar_link_mode").eq("id", sid).single();
+    check(await recordOf() === rec0 && lk3.data?.calendar_series_id === null,
+      "予定を全部消しても、筋トレの記録と運動記録は残り中身も同じ（つながりだけ外れる）", JSON.stringify(lk3.data));
   }
 
   console.log("\n[9] アカウント1の記録が無事か");

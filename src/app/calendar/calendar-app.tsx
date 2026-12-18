@@ -1,16 +1,22 @@
 "use client";
 
-// カレンダーの画面（フェーズ2 手順2-2、2026-12-17 本人承認）：見るだけ。予定を足す・直す・動かすのは手順2-3
+// カレンダーの画面（フェーズ2 手順2-2、2026-12-17 本人承認／手順2-3 予定の追加・直す・動かす・消す、2026-12-18）
 //
 // 決まり
 // * 最初は、スマホなら「週」、パソコンなら「月」。切り替えたら、その表示をブラウザに覚えておく（DB には保存しない）
 // * 「今日」と前へ・次へのボタン。見ている期間の分だけ読み込む
 // * 色と記号で見分ける（青📅予定／緑✓完了・予定なしの筋トレ／赤✕未実施／紫🏃運動記録／灰⛔空いていない時間）
 // * 予定と記録がつながっているときは1つだけ出す
-// * 押すと中身（時刻・メモ・記録の内容）を出し、記録の画面へ移れる
+// * 押すと中身（時刻・メモ・記録の内容）を小窓で出し、記録の画面へ移れる
+//   （2026-12-19：Google カレンダーのように、押した予定の横に小窓。スマホは下から。✎ でその場で直せる）
 // * 時刻は設定の時間帯（例：Asia/Tokyo）で見せる。スマホの時間帯が違っても同じ
+// * 手順2-3：日付・時間を押す、または「＋ 予定を追加」で予定を足す。予定を押して「直す」「消す」
+//   パソコンでは予定を引っぱって動かせる（予定だけ。完了した予定・記録は動かない）。スマホは「直す」で日時を変える
+//   繰り返しの予定は、直す・消す・動かすときに「この予定のみ／これ以降すべて／すべて」を選ぶ
+//   動かしたあとは「元に戻す」ができる。保存できなかったら元の位置に戻して知らせる
 import FullCalendar from "@fullcalendar/react";
-import type { DatesSetArg, EventClickArg, EventInput } from "@fullcalendar/core";
+import type { DatesSetArg, EventClickArg, EventDropArg, EventInput } from "@fullcalendar/core";
+import interactionPlugin, { type DateClickArg } from "@fullcalendar/interaction";
 import jaLocale from "@fullcalendar/core/locales/ja";
 import dayGridPlugin from "@fullcalendar/daygrid";
 import timeGridPlugin from "@fullcalendar/timegrid";
@@ -22,11 +28,31 @@ import {
   LEGEND,
   VIEW_STORAGE_KEY,
   initialView,
+  isDraggable,
   type CalendarView,
   type Entry,
+  type PlanRef,
 } from "@/lib/calendar/entries";
-import { formatClock, formatDay } from "@/lib/records/time";
-import { loadCalendarAction } from "./actions";
+import { wallClock, type Scope } from "@/lib/calendar/edit";
+import type { UndoToken } from "@/lib/calendar/plans";
+import { formatClock, formatDay, toLocalInputs } from "@/lib/records/time";
+import { DetailPopup, type Anchor } from "./detail-popup";
+import { deletePlanAction, loadCalendarAction, movePlanAction, undoMoveAction } from "./actions";
+import { DeleteDialog, PlanEditor, ScopeDialog, dateText, errorMessage, type EditorRequest } from "./plan-editor";
+
+type Ask =
+  | { purpose: "edit" | "delete"; entry: Entry }
+  | { purpose: "move"; entry: Entry; newDate: string; newTime: string | null; revert: () => void };
+
+type DeleteAsk = { entry: Entry; scope: Scope; newId: string };
+
+type Toast = { message: string; conflicts: string[]; undo: UndoToken | null };
+
+function targetOf(ref: PlanRef) {
+  return ref.source === "single"
+    ? { source: "single" as const, eventId: ref.eventId }
+    : { source: "series" as const, seriesId: ref.seriesId, occurrenceDate: ref.occurrenceDate, eventId: ref.eventId };
+}
 
 export function CalendarApp({ timeZone }: { timeZone: string }) {
   // どちらの表示で始めるかは、画面の幅とブラウザの記憶で決まる＝ブラウザで開いてから決める
@@ -34,7 +60,16 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
-  const [selected, setSelected] = useState<Entry | null>(null);
+  const [selected, setSelected] = useState<{ entry: Entry; anchor: Anchor | null } | null>(null);
+  const [isDesktop, setIsDesktop] = useState(false);
+  const [editor, setEditor] = useState<EditorRequest | null>(null);
+  const [ask, setAsk] = useState<Ask | null>(null);
+  const [deleteAsk, setDeleteAsk] = useState<DeleteAsk | null>(null);
+  const [deletePending, setDeletePending] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [busy, setBusy] = useState(false); // 動かす・元に戻すの途中
+  const [actionError, setActionError] = useState<string | null>(null);
   const lastRange = useRef<{ start: string; end: string } | null>(null);
   const requestNo = useRef(0);
 
@@ -47,6 +82,8 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
     }
     // eslint-disable-next-line react-hooks/set-state-in-effect -- ブラウザでしか分からない値で1回だけ決める
     setView(initialView(saved, window.innerWidth));
+    // 引っぱって動かすのは、パソコン（マウスが使える広い画面）だけ
+    setIsDesktop(window.matchMedia("(min-width: 768px) and (pointer: fine)").matches);
   }, []);
 
   const load = useCallback(async (start: string, end: string) => {
@@ -92,33 +129,222 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
         borderColor: ENTRY_STYLE[e.type].color,
         textColor: ENTRY_STYLE[e.type].text,
         classNames: [`gc-${e.type}`],
+        editable: isDesktop && isDraggable(e),
       })),
-    [entries],
+    [entries, isDesktop],
   );
 
   const onEventClick = useCallback(
     (arg: EventClickArg) => {
       arg.jsEvent.preventDefault();
-      setSelected(entries.find((e) => e.id === arg.event.id) ?? null);
+      const entry = entries.find((e) => e.id === arg.event.id);
+      if (!entry) return;
+      const r = arg.el.getBoundingClientRect();
+      setSelected({ entry, anchor: { top: r.top, left: r.left, right: r.right, bottom: r.bottom } });
     },
     [entries],
   );
+
+  const closeDetail = useCallback(() => setSelected(null), []);
 
   const retry = () => {
     const r = lastRange.current;
     if (r) void load(r.start, r.end);
   };
+  const reload = retry;
+
+  // ---- 足す：日付・時間を押す -------------------------------------------------
+  const onDateClick = useCallback(
+    (arg: DateClickArg) => {
+      if (busy) return;
+      const w = wallClock(arg.dateStr, timeZone);
+      if (!w) return;
+      setActionError(null);
+      setEditor({ mode: "create", date: w.date, time: arg.allDay ? null : w.time });
+    },
+    [busy, timeZone],
+  );
+
+  const addToday = () => {
+    setActionError(null);
+    setEditor({ mode: "create", date: toLocalInputs(new Date().toISOString(), timeZone).date, time: null });
+  };
+
+  // ---- 直す・消す（詳しく見る欄のボタン） ------------------------------------------
+  const startEdit = (entry: Entry) => {
+    const ref = entry.detail.ref;
+    if (!ref) return;
+    setActionError(null);
+    setSelected(null); // 小窓を閉じて、入力画面をその場で開く
+    if (ref.source === "series") setAsk({ purpose: "edit", entry });
+    else setEditor({ mode: "edit", ref, scope: "this", done: entry.type === "done" });
+  };
+  const startDelete = (entry: Entry) => {
+    const ref = entry.detail.ref;
+    if (!ref) return;
+    setActionError(null);
+    setDeleteError(null);
+    setSelected(null);
+    if (ref.source === "series") setAsk({ purpose: "delete", entry });
+    else setDeleteAsk({ entry, scope: "this", newId: crypto.randomUUID() });
+  };
+
+  async function confirmDelete() {
+    if (!deleteAsk || deletePending) return;
+    const ref = deleteAsk.entry.detail.ref as PlanRef;
+    setDeletePending(true);
+    const r = await deletePlanAction({ target: targetOf(ref), scope: deleteAsk.scope, newId: deleteAsk.newId });
+    setDeletePending(false);
+    if (!r.ok) {
+      setDeleteError(errorMessage(r.code));
+      return;
+    }
+    setDeleteAsk(null);
+    setSelected(null);
+    setToast({ message: "予定を消しました。", conflicts: [], undo: null });
+    reload();
+  }
+
+  // ---- 動かす（ドラッグ） ------------------------------------------------------
+  async function doMove(entry: Entry, scope: Scope, newDate: string, newTime: string | null, revert: () => void) {
+    const ref = entry.detail.ref as PlanRef;
+    setBusy(true);
+    setActionError(null);
+    const r = await movePlanAction({ target: targetOf(ref), scope, newDate, newTime, newId: crypto.randomUUID() });
+    setBusy(false);
+    if (!r.ok) {
+      revert(); // 元の位置に戻す
+      setActionError(`動かせませんでした。予定は元の位置のままです。${errorMessage(r.code)}`);
+      reload();
+      return;
+    }
+    setSelected(null);
+    setToast({ message: `予定を${dateText(newDate)}${newTime ? ` ${newTime}` : ""}に動かしました。`, conflicts: r.data.conflicts, undo: r.data.undo });
+    reload();
+  }
+
+  const onEventDrop = useCallback(
+    (arg: EventDropArg) => {
+      const entry = entries.find((e) => e.id === arg.event.id);
+      if (!entry?.detail.ref || busy) {
+        arg.revert();
+        return;
+      }
+      if (arg.event.allDay !== arg.oldEvent.allDay) {
+        arg.revert();
+        setActionError(errorMessage("all_day_change"));
+        return;
+      }
+      const w = wallClock(arg.event.startStr, timeZone);
+      if (!w) {
+        arg.revert();
+        return;
+      }
+      const newTime = arg.event.allDay ? null : w.time;
+      if (entry.detail.ref.source === "series") {
+        setAsk({ purpose: "move", entry, newDate: w.date, newTime, revert: arg.revert });
+      } else {
+        void doMove(entry, "this", w.date, newTime, arg.revert);
+      }
+    },
+    // doMove は毎回同じ働き（state の setter と reload だけを使う）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [entries, busy, timeZone],
+  );
+
+  async function undo() {
+    if (!toast?.undo || busy) return;
+    setBusy(true);
+    const r = await undoMoveAction(toast.undo);
+    setBusy(false);
+    if (!r.ok) {
+      setActionError(`元に戻せませんでした。${errorMessage(r.code)}`);
+      reload();
+      return;
+    }
+    setToast({ message: "元に戻しました。", conflicts: [], undo: null });
+    reload();
+  }
+
+  function pickScope(scope: Scope) {
+    if (!ask) return;
+    const a = ask;
+    setAsk(null);
+    const ref = a.entry.detail.ref as PlanRef;
+    if (a.purpose === "move") void doMove(a.entry, scope, a.newDate, a.newTime, a.revert);
+    else if (a.purpose === "edit") setEditor({ mode: "edit", ref, scope, done: a.entry.type === "done" });
+    else setDeleteAsk({ entry: a.entry, scope, newId: crypto.randomUUID() });
+  }
+
+  function cancelAsk() {
+    if (ask?.purpose === "move") ask.revert();
+    setAsk(null);
+  }
 
   return (
     <div className="space-y-3">
-      <Legend />
+      <div className="flex flex-wrap items-center justify-between gap-2 px-2">
+        <Legend />
+        <button
+          type="button"
+          onClick={addToday}
+          className="min-h-11 rounded-lg bg-blue-600 px-4 text-sm font-bold text-white hover:bg-blue-700"
+        >
+          ＋ 予定を追加
+        </button>
+      </div>
+
+      {toast && (
+        <div role="status" className="space-y-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-100">
+          <p className="font-bold">✓ {toast.message}</p>
+          {toast.conflicts.length > 0 && (
+            <div className="rounded bg-amber-50 p-2 text-amber-900">
+              <p className="font-bold">ほかの予定と時間が重なっています（登録はしてあります）。</p>
+              <ul className="list-disc pl-5">
+                {toast.conflicts.map((c) => (
+                  <li key={c}>{c}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {toast.undo && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void undo()}
+                className="min-h-11 rounded-lg bg-blue-600 px-4 font-bold text-white disabled:opacity-50"
+              >
+                {busy ? "戻しています…" : "元に戻す"}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setToast(null)}
+              className="min-h-11 rounded-lg border border-blue-300 px-4 text-blue-800 dark:text-blue-100"
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
+
+      {actionError && (
+        <div role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-200">
+          {actionError}
+          <button type="button" onClick={() => setActionError(null)} className="ml-2 font-bold underline">
+            閉じる
+          </button>
+        </div>
+      )}
 
       <div className="relative rounded-xl bg-white p-2 text-zinc-900 shadow-sm sm:p-3">
         {view === null ? (
           <p className="py-20 text-center text-zinc-500">読み込み中…</p>
         ) : (
           <FullCalendar
-            plugins={[dayGridPlugin, timeGridPlugin, luxonPlugin]}
+            plugins={[dayGridPlugin, timeGridPlugin, luxonPlugin, interactionPlugin]}
             initialView={view}
             timeZone={timeZone}
             locale={jaLocale}
@@ -135,6 +361,10 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
             events={events}
             datesSet={onDatesSet}
             eventClick={onEventClick}
+            dateClick={onDateClick}
+            eventDrop={onEventDrop}
+            eventDurationEditable={false}
+            snapDuration="00:15:00"
           />
         )}
         {loading && view !== null && (
@@ -153,7 +383,49 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
         </div>
       )}
 
-      {selected && <DetailPanel entry={selected} timeZone={timeZone} onClose={() => setSelected(null)} />}
+      {selected && (
+        <DetailPopup
+          entry={selected.entry}
+          anchor={selected.anchor}
+          desktop={isDesktop}
+          timeZone={timeZone}
+          onClose={closeDetail}
+          onEdit={() => startEdit(selected.entry)}
+          onDelete={() => startDelete(selected.entry)}
+        />
+      )}
+
+      {editor && (
+        <PlanEditor
+          request={editor}
+          timeZone={timeZone}
+          onClose={() => setEditor(null)}
+          onSaved={(message) => {
+            setEditor(null);
+            setSelected(null);
+            setToast({ message, conflicts: [], undo: null });
+            reload();
+          }}
+        />
+      )}
+
+      {ask && (
+        <ScopeDialog
+          title={ask.purpose === "edit" ? "予定を直す" : ask.purpose === "delete" ? "予定を消す" : "予定を動かす"}
+          onPick={pickScope}
+          onCancel={cancelAsk}
+        />
+      )}
+
+      {deleteAsk && (
+        <DeleteDialog
+          message={deleteMessage(deleteAsk, timeZone)}
+          pending={deletePending}
+          error={deleteError}
+          onConfirm={() => void confirmDelete()}
+          onCancel={() => setDeleteAsk(null)}
+        />
+      )}
 
       {!loading && !error && entries.length === 0 && (
         <p className="rounded-lg bg-white p-4 text-center text-sm leading-6 text-zinc-600 shadow-sm dark:bg-zinc-900 dark:text-zinc-300">
@@ -162,7 +434,9 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
       )}
 
       <p className="px-2 text-xs leading-5 text-zinc-500">
-        予定の追加・変更は、次の更新でできるようになります（いまは見るだけ）。筋トレと運動記録は、それぞれの記録画面で入れるとここに出ます。
+        日付や時間を押しても予定を足せます。予定を押すと中身が出て、✎ で日時やメモを直せます（🗑 で消す）。
+        {isDesktop ? "予定を引っぱって動かすこともできます（動かしたあと「元に戻す」もできます）。" : ""}
+        筋トレと運動記録は、それぞれの記録画面で入れるとここに出ます。予定を直したり消したりしても、記録は変わりません。
       </p>
 
       <nav className="flex flex-wrap gap-2 px-2 text-sm">
@@ -182,7 +456,7 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
 
 function Legend() {
   return (
-    <ul className="flex flex-wrap gap-x-3 gap-y-1 px-2 text-xs text-zinc-700 dark:text-zinc-300" aria-label="色と記号の見方">
+    <ul className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-zinc-700 dark:text-zinc-300" aria-label="色と記号の見方">
       {LEGEND.map((t) => (
         <li key={t} className="flex items-center gap-1">
           <span
@@ -199,108 +473,19 @@ function Legend() {
   );
 }
 
-function DetailPanel({ entry, timeZone, onClose }: { entry: Entry; timeZone: string; onClose: () => void }) {
-  const d = entry.detail;
-  const style = ENTRY_STYLE[entry.type];
-  return (
-    <section
-      className="rounded-xl border-l-8 bg-white p-4 shadow-sm dark:bg-zinc-900"
-      style={{ borderLeftColor: style.color }}
-      aria-live="polite"
-    >
-      <div className="flex items-start justify-between gap-3">
-        <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
-          <span aria-hidden>{style.mark} </span>
-          {d.heading}
-        </h2>
-        <button
-          type="button"
-          onClick={onClose}
-          className="shrink-0 rounded-lg border border-zinc-300 px-3 py-1 text-sm text-zinc-700 dark:border-zinc-700 dark:text-zinc-200"
-        >
-          閉じる
-        </button>
-      </div>
-
-      <dl className="mt-3 space-y-2 text-sm text-zinc-700 dark:text-zinc-200">
-        {d.plan && (
-          <Row label="予定">
-            {d.plan.allDay
-              ? d.plan.startDate === d.plan.endDate
-                ? `${dateLabel(d.plan.startDate)} 終日`
-                : `${dateLabel(d.plan.startDate)} 〜 ${dateLabel(d.plan.endDate)}（終日）`
-              : rangeLabel(d.plan.startsAt as string, d.plan.endsAt as string, timeZone)}
-          </Row>
-        )}
-        {entry.type === "skipped" && <Row label="状態">予定の日が過ぎても、記録がありません</Row>}
-        {entry.type === "planned" && <Row label="状態">これからの予定</Row>}
-        {d.session && (
-          <>
-            <Row label="実際の記録">
-              {d.session.endedAt
-                ? rangeLabel(d.session.startedAt, d.session.endedAt, timeZone)
-                : `${formatDay(d.session.startedAt, timeZone)} ${formatClock(d.session.startedAt, timeZone)} 〜（終えていない）`}
-              （{d.session.location === "home" ? "自宅" : "ジム"}）
-            </Row>
-            <Row label="内容">
-              {d.session.setCount === 0
-                ? "セットはまだありません"
-                : `${d.session.exerciseNames.length}種目・${d.session.setCount}セット（${d.session.exerciseNames.join("、")}）`}
-            </Row>
-            {d.linkMode === "manual" && <Row label="つなぎ方">自分でつないだ記録</Row>}
-          </>
-        )}
-        {d.activity && (
-          <>
-            <Row label="日付">{dateLabel(d.activity.doneOn)}</Row>
-            <Row label="時間">{d.activity.minutes}分</Row>
-            <Row label="きつさ">{d.activity.intensityLabel}</Row>
-          </>
-        )}
-        {d.memo && <Row label="メモ">{d.memo}</Row>}
-      </dl>
-
-      <div className="mt-4 flex flex-wrap gap-2 text-sm">
-        {d.session && (
-          <Link
-            href={`/history/${d.session.id}`}
-            className="rounded-lg bg-emerald-600 px-4 py-2 font-bold text-white hover:bg-emerald-700"
-          >
-            この記録を開く（見る・直す）
-          </Link>
-        )}
-        {d.activity && (
-          <Link
-            href="/activities"
-            className="rounded-lg bg-violet-600 px-4 py-2 font-bold text-white hover:bg-violet-700"
-          >
-            運動記録の画面へ（直す・消す）
-          </Link>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex gap-3">
-      <dt className="w-20 shrink-0 font-bold text-zinc-500">{label}</dt>
-      <dd className="min-w-0 break-words">{children}</dd>
-    </div>
-  );
-}
-
-function dateLabel(date: string) {
-  const [y, m, d] = date.split("-").map(Number);
-  const week = "日月火水木金土"[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
-  return `${m}月${d}日（${week}）`;
-}
-
-function rangeLabel(startIso: string, endIso: string, timeZone: string) {
-  const sd = formatDay(startIso, timeZone);
-  const ed = formatDay(endIso, timeZone);
-  const st = formatClock(startIso, timeZone);
-  const et = formatClock(endIso, timeZone);
-  return sd === ed ? `${sd} ${st}〜${et}` : `${sd} ${st} 〜 ${ed} ${et}`;
+function deleteMessage(d: DeleteAsk, timeZone: string): string[] {
+  const ref = d.entry.detail.ref as PlanRef;
+  const when = ref.allDay
+    ? ref.startDate === ref.endDate
+      ? `${dateText(ref.startDate)} 終日`
+      : `${dateText(ref.startDate)}〜${dateText(ref.endDate)}`
+    : `${formatDay(ref.startsAt as string, timeZone)} ${formatClock(ref.startsAt as string, timeZone)}`;
+  if (ref.source === "single") return [`「${ref.title}」（${when}）を消します。`];
+  const occ = dateText(ref.occurrenceDate as string);
+  if (d.scope === "this") return [`「${ref.title}」の${occ}の回だけを消します。ほかの回はそのままです。`];
+  if (d.scope === "following") return [`「${ref.title}」の${occ}の回と、それより後の回を消します。前の回は残ります。`];
+  return [
+    `くり返しの予定「${ref.title}」を、最初の回から全部消します。`,
+    "過去の回があれば、その予定（完了・未実施の印）も消えます。",
+  ];
 }

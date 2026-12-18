@@ -12,11 +12,13 @@
     "test:settings": "node --no-warnings tests/settings.test.mjs",
     "test:password": "node --no-warnings tests/password.test.mjs",
     "test:exercises": "node --no-warnings tests/exercises.test.mjs",
-    "test:calendar": "node --no-warnings tests/calendar.test.mjs"
+    "test:calendar": "node --no-warnings tests/calendar.test.mjs",
+    "test:calendar-edit": "node --no-warnings tests/calendar-edit.test.mjs"
   },
   "dependencies": {
     "@fullcalendar/core": "6.1.22",
     "@fullcalendar/daygrid": "6.1.22",
+    "@fullcalendar/interaction": "6.1.22",
     "@fullcalendar/luxon3": "6.1.22",
     "@fullcalendar/react": "6.1.22",
     "@fullcalendar/timegrid": "6.1.22",
