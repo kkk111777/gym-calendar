@@ -31,7 +31,8 @@ import {
 } from "@/lib/calendar/edit";
 import type { PlanRef } from "@/lib/calendar/entries";
 import type { SeriesRow } from "@/lib/calendar/plans";
-import { toLocalInputs } from "@/lib/records/time";
+import type { BrokenLink } from "@/lib/calendar/links";
+import { formatClock, formatDay, toLocalInputs } from "@/lib/records/time";
 import { planContextAction, savePlanAction, type PlanContext } from "./actions";
 
 export type EditorRequest =
@@ -62,6 +63,23 @@ export function errorMessage(code: string): string {
     case "bad_input":
     case "invalid":
       return "入力の形が正しくありません。もう一度確かめてください。";
+    // 手順2-4：つなぎ
+    case "calendar_target_taken":
+      return "その予定は、ほかの記録と自分でつないであります。先にそちらのつなぎを外してください。";
+    case "calendar_link_invalid":
+      return "その予定と記録は日付が合わないので、つなげません（読み込み直しました）。";
+    case "session_not_found":
+      return "その記録はもうありません（ほかの画面で消したかもしれません）。";
+    case "changed_elsewhere":
+      return "ほかの画面（別の端末など）でつなぎが変わったので、元に戻しませんでした。いまの状態を読み込み直しました。";
+    case "relink_failed":
+      return "予定は元の位置に戻しましたが、記録とのつなぎは戻せませんでした。予定を押して、つなぎ直してください。";
+    case "already_linked":
+      return "この記録は、もうほかの予定とつながっています。読み込み直しました。";
+    case "postpone_unavailable":
+      return "その予定は、もう動かしてつなげません（ほかの記録とつながったか、日付が変わりました）。読み込み直しました。";
+    case "load_failed":
+      return "読み込めませんでした。電波のよい所で、もう一度お試しください。";
     default:
       return "保存できませんでした。電波のよい所で、もう一度お試しください。";
   }
@@ -131,6 +149,7 @@ export function PlanEditor({
   const [pending, setPending] = useState(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [conflicts, setConflicts] = useState<string[] | null>(null);
+  const [broken, setBroken] = useState<BrokenLink[] | null>(null); // 手順2-4：外れる「自分でつないだ」つながり
   const [customDuration, setCustomDuration] = useState(false);
 
   const seriesId = request.mode === "edit" && request.ref.source === "series" ? request.ref.seriesId : null;
@@ -169,9 +188,10 @@ export function PlanEditor({
   const set = (patch: Partial<PlanForm>) => {
     setForm((f) => (f ? { ...f, ...patch } : f));
     setConflicts(null);
+    setBroken(null);
   };
 
-  async function save(force: boolean) {
+  async function save(force: boolean, allowUnlink = false) {
     if (!form || pending) return;
     const errs = validatePlan(form, shape);
     setErrors(errs);
@@ -194,6 +214,7 @@ export function PlanEditor({
       form,
       newId,
       force,
+      allowUnlink,
     });
     setPending(false);
     if (r.ok) {
@@ -202,6 +223,11 @@ export function PlanEditor({
     }
     if (r.code === "overlap") {
       setConflicts(r.conflicts ?? []);
+      return;
+    }
+    if (r.code === "link_break") {
+      setConflicts(null);
+      setBroken(r.broken ?? []);
       return;
     }
     if (r.code === "invalid" && r.errors) {
@@ -497,7 +523,8 @@ export function PlanEditor({
           {pastNote && <p className="rounded-lg bg-amber-50 p-3 text-sm leading-6 text-amber-900">{pastNote}</p>}
           {request.mode === "edit" && request.done && (
             <p className="rounded-lg bg-amber-50 p-3 text-sm leading-6 text-amber-900">
-              この予定は記録とつながっています。日時を変えると、つながりが外れることがあります（記録は消えません）。
+              この予定は記録とつながっています。日付を変えて記録の日と合わなくなると、つながりが外れます（記録は消えません）。
+              自分でつないだつながりが外れるときは、保存の前にお知らせします。
             </p>
           )}
 
@@ -539,7 +566,18 @@ export function PlanEditor({
             </div>
           )}
 
-          {!conflicts && (
+          {broken && (
+            <BrokenLinksNotice
+              broken={broken}
+              timeZone={timeZone}
+              pending={pending}
+              confirmLabel="外れてもよいので保存する"
+              onConfirm={() => void save(true, true)}
+              onCancel={() => setBroken(null)}
+            />
+          )}
+
+          {!conflicts && !broken && (
             <div className="flex gap-2 pt-1">
               <button
                 type="submit"
@@ -621,7 +659,7 @@ export function DeleteDialog({
         {message.map((m) => (
           <p key={m}>{m}</p>
         ))}
-        <p className="font-bold">筋トレの記録と運動記録は消えません。</p>
+        <p className="font-bold">筋トレの記録と運動記録は消えません。つながっている記録は、つながりだけ外れます。</p>
       </div>
       {error && <p role="alert" className="mt-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       <div className="mt-4 flex gap-2">
@@ -685,4 +723,56 @@ export function dateText(date: string) {
   const [y, m, d] = date.split("-").map(Number);
   const week = "日月火水木金土"[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
   return `${m}月${d}日（${week}）`;
+}
+
+// ---- 手順2-4：日付を変えると「自分でつないだ」つながりが外れるときの確認 ----------------------
+export function BrokenLinksNotice({
+  broken,
+  timeZone,
+  pending,
+  confirmLabel,
+  onConfirm,
+  onCancel,
+}: {
+  broken: BrokenLink[];
+  timeZone: string;
+  pending: boolean;
+  confirmLabel: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div role="alert" className="space-y-2 rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm leading-6 text-amber-900">
+      <p className="font-bold">自分でつないだ記録とのつながりが外れます。</p>
+      <ul className="list-disc space-y-1 pl-5">
+        {broken.map((b) => (
+          <li key={b.sessionId}>
+            「{b.planTitle}」{b.occurrenceDate ? `（${dateText(b.occurrenceDate)}の回）` : ""} ⇔ 筋トレの記録（
+            {formatDay(b.startedAt, timeZone)} {formatClock(b.startedAt, timeZone)}〜）
+          </li>
+        ))}
+      </ul>
+      <p>
+        予定の日付が記録の日と合わなくなるためです。記録は消えません。外れた記録は「自分で外した」扱いになり、自動ではつながりません（あとで「自動に戻す」か、つなぎ直せます）。
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={pending}
+          onClick={onConfirm}
+          className="min-h-11 rounded-lg bg-amber-600 px-4 font-bold text-white disabled:opacity-50"
+        >
+          {pending ? "保存中…" : confirmLabel}
+        </button>
+        <button
+          type="button"
+          disabled={pending}
+          onClick={onCancel}
+          className="min-h-11 rounded-lg border border-amber-600 px-4 font-bold text-amber-800"
+        >
+          やめる
+        </button>
+      </div>
+    </div>
+  );
 }

@@ -9,6 +9,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { fromLocalInputs, toLocalInputs } from "../records/time.ts";
 import { addDays } from "./entries.ts";
+import { relink } from "./link-store.ts";
 import {
   DEFAULT_DURATION,
   DEFAULT_START_TIME,
@@ -49,7 +50,8 @@ export type SeriesRow = {
 };
 
 export type UndoToken =
-  | { type: "event"; id: string; prev: EventTimes }
+  // relink：動かしたことで外れた「自分でつないだ」つながり（元に戻すとき、つなぎ直す）
+  | { type: "event"; id: string; prev: EventTimes; relink?: { sessionId: string; eventId: string }[] }
   | { type: "series"; snapshot: unknown; removeId: string | null };
 
 type EventTimes = {
@@ -326,18 +328,24 @@ export async function movePlan(
 ): Promise<Result<UndoToken>> {
   if (!isDate(newDate) || (newTime !== null && !isTime(newTime))) return { ok: false, code: "bad_input" };
 
-  if (target.source === "single") {
-    const cur = await client.from("calendar_events").select(EVENT_COLUMNS).eq("id", target.eventId).is("series_id", null).maybeSingle();
-    if (cur.error) return { ok: false, code: "load_failed" };
-    if (!cur.data || cur.data.cancelled) return { ok: false, code: "not_found" };
-    const c = cur.data;
-    const prev: EventTimes = { all_day: c.all_day, starts_at: c.starts_at, ends_at: c.ends_at, start_date: c.start_date, end_date: c.end_date };
-    const next = shifted(prev, newDate, newTime, timeZone);
-    if (!next) return { ok: false, code: "bad_input" };
-    const r = await client.from("calendar_events").update(next).eq("id", target.eventId).select("id");
-    if (r.error) return { ok: false, code: codeOf(r.error) };
-    if (!r.data?.length) return { ok: false, code: "not_found" };
-    return { ok: true, data: { type: "event", id: target.eventId, prev } };
+  if (target.source === "single" || scope === "this") {
+    const p = await prepareMoveThis(client, target, newDate, newTime, timeZone);
+    if (!p.ok) return p;
+    if (p.data.undo.type === "event") {
+      const r = await client.from("calendar_events").update(p.data.next).eq("id", p.data.undo.id).select("id");
+      if (r.error) return { ok: false, code: codeOf(r.error) };
+      if (!r.data?.length) return { ok: false, code: "not_found" };
+      return { ok: true, data: p.data.undo };
+    }
+    const t = target as Extract<PlanTarget, { source: "series" }>;
+    const up = await upsertOccurrence(client, { ...t, eventId: p.data.exceptionId }, newId, {
+      cancelled: false,
+      title: p.data.title,
+      memo: p.data.memo,
+      ...p.data.next,
+    });
+    if (!up.ok) return up;
+    return { ok: true, data: p.data.undo };
   }
 
   const sr = await getSeries(client, target.seriesId);
@@ -347,42 +355,6 @@ export async function movePlan(
 
   const snap = await client.rpc("calendar_series_snapshot", { p_series_id: s.id });
   if (snap.error) return { ok: false, code: codeOf(snap.error) };
-
-  if (scope === "this") {
-    // いまの回の形（例外があればそれ、なければ決まり）から、長さ・名前・メモを引き継ぐ
-    let base: EventTimes;
-    let title = s.title;
-    let memo = s.memo;
-    const ex = await client
-      .from("calendar_events")
-      .select(EVENT_COLUMNS)
-      .eq("series_id", s.id)
-      .eq("occurrence_date", target.occurrenceDate)
-      .maybeSingle();
-    if (ex.error) return { ok: false, code: "load_failed" };
-    if (ex.data && !ex.data.cancelled) {
-      const c = ex.data;
-      base = { all_day: c.all_day, starts_at: c.starts_at, ends_at: c.ends_at, start_date: c.start_date, end_date: c.end_date };
-      title = c.title;
-      memo = c.memo;
-    } else if (s.allDay) {
-      base = { all_day: true, starts_at: null, ends_at: null, start_date: target.occurrenceDate, end_date: target.occurrenceDate };
-    } else {
-      const r = timedRange(target.occurrenceDate, s.startTime as string, s.durationMin as number, s.timezone);
-      if (!r) return { ok: false, code: "bad_input" };
-      base = { all_day: false, starts_at: new Date(r.start).toISOString(), ends_at: new Date(r.end).toISOString(), start_date: null, end_date: null };
-    }
-    const next = shifted(base, newDate, newTime, timeZone);
-    if (!next) return { ok: false, code: "bad_input" };
-    const up = await upsertOccurrence(client, { ...target, eventId: ex.data?.id ?? null }, newId, {
-      cancelled: false,
-      title,
-      memo,
-      ...next,
-    });
-    if (!up.ok) return up;
-    return { ok: true, data: { type: "series", snapshot: snap.data, removeId: null } };
-  }
 
   // 以降すべて・すべて：動かした回の曜日だけ置きかえ、時刻はみんな動かした先の時刻に
   const weekdays = replaceWeekday(s.weekdays, target.occurrenceDate, newDate);
@@ -419,6 +391,73 @@ export async function movePlan(
   return { ok: true, data: { type: "series", snapshot: snap.data, removeId: null } };
 }
 
+// 1回分（1回だけの予定・繰り返しの「この予定のみ」）を動かす前の計算（読むだけ、書かない）
+//   next：動かした先の日時（長さはそのまま）／undo：元に戻すための形
+//   繰り返しの回は、いまの回の形（例外があればそれ、なければ決まり）から長さ・名前・メモを引き継ぐ
+export type MoveThisPlan = {
+  next: EventTimes;
+  undo: UndoToken;
+  exceptionId: string | null; // 繰り返しの回に、もう例外の行があるとき
+  title: string | null;
+  memo: string | null;
+};
+
+export async function prepareMoveThis(
+  client: SupabaseClient,
+  target: PlanTarget,
+  newDate: string,
+  newTime: string | null,
+  timeZone: string,
+): Promise<Result<MoveThisPlan>> {
+  if (target.source === "single") {
+    const cur = await client.from("calendar_events").select(EVENT_COLUMNS).eq("id", target.eventId).is("series_id", null).maybeSingle();
+    if (cur.error) return { ok: false, code: "load_failed" };
+    if (!cur.data || cur.data.cancelled) return { ok: false, code: "not_found" };
+    const c = cur.data;
+    const prev: EventTimes = { all_day: c.all_day, starts_at: c.starts_at, ends_at: c.ends_at, start_date: c.start_date, end_date: c.end_date };
+    const next = shifted(prev, newDate, newTime, timeZone);
+    if (!next) return { ok: false, code: "bad_input" };
+    return { ok: true, data: { next, undo: { type: "event", id: target.eventId, prev }, exceptionId: null, title: c.title, memo: c.memo } };
+  }
+
+  const sr = await getSeries(client, target.seriesId);
+  if (!sr.ok) return sr;
+  const s = sr.data;
+  if (s.allDay !== (newTime === null)) return { ok: false, code: "all_day_change" };
+
+  const snap = await client.rpc("calendar_series_snapshot", { p_series_id: s.id });
+  if (snap.error) return { ok: false, code: codeOf(snap.error) };
+
+  let base: EventTimes;
+  let title = s.title;
+  let memo = s.memo;
+  const ex = await client
+    .from("calendar_events")
+    .select(EVENT_COLUMNS)
+    .eq("series_id", s.id)
+    .eq("occurrence_date", target.occurrenceDate)
+    .maybeSingle();
+  if (ex.error) return { ok: false, code: "load_failed" };
+  if (ex.data && !ex.data.cancelled) {
+    const c = ex.data;
+    base = { all_day: c.all_day, starts_at: c.starts_at, ends_at: c.ends_at, start_date: c.start_date, end_date: c.end_date };
+    title = c.title;
+    memo = c.memo;
+  } else if (s.allDay) {
+    base = { all_day: true, starts_at: null, ends_at: null, start_date: target.occurrenceDate, end_date: target.occurrenceDate };
+  } else {
+    const r = timedRange(target.occurrenceDate, s.startTime as string, s.durationMin as number, s.timezone);
+    if (!r) return { ok: false, code: "bad_input" };
+    base = { all_day: false, starts_at: new Date(r.start).toISOString(), ends_at: new Date(r.end).toISOString(), start_date: null, end_date: null };
+  }
+  const next = shifted(base, newDate, newTime, timeZone);
+  if (!next) return { ok: false, code: "bad_input" };
+  return {
+    ok: true,
+    data: { next, undo: { type: "series", snapshot: snap.data, removeId: null }, exceptionId: ex.data?.id ?? null, title, memo },
+  };
+}
+
 // 1回分の予定を、長さはそのまま新しい日付・時刻へ
 function shifted(prev: EventTimes, newDate: string, newTime: string | null, timeZone: string): EventTimes | null {
   if (prev.all_day) {
@@ -447,6 +486,13 @@ export async function undoMove(client: SupabaseClient, token: UndoToken): Promis
     const r = await client.from("calendar_events").update(token.prev).eq("id", token.id).select("id");
     if (r.error) return { ok: false, code: codeOf(r.error) };
     if (!r.data?.length) return { ok: false, code: "not_found" };
+    if (token.relink?.length) {
+      const ok = await relink(
+        client,
+        token.relink.map((l) => ({ sessionId: l.sessionId, key: { eventId: l.eventId, seriesId: null, occurrenceDate: null } })),
+      );
+      if (!ok) return { ok: false, code: "relink_failed" };
+    }
     return { ok: true, data: null };
   }
   const r = await client.rpc("calendar_restore_series", {

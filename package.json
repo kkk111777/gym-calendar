@@ -13,7 +13,8 @@
     "test:password": "node --no-warnings tests/password.test.mjs",
     "test:exercises": "node --no-warnings tests/exercises.test.mjs",
     "test:calendar": "node --no-warnings tests/calendar.test.mjs",
-    "test:calendar-edit": "node --no-warnings tests/calendar-edit.test.mjs"
+    "test:calendar-edit": "node --no-warnings tests/calendar-edit.test.mjs",
+    "test:calendar-link": "node --no-warnings tests/calendar-link.test.mjs"
   },
   "dependencies": {
     "@fullcalendar/core": "6.1.22",

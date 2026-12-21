@@ -25,6 +25,9 @@ import {
   type Previous,
 } from "../record/record-app";
 import { deleteSessionAction, loadPreviousBeforeAction, savePastSetAction, updateSessionTimeAction } from "./actions";
+import { sessionTimeLinkCheckAction } from "../calendar/actions";
+import { BrokenLinksNotice } from "../calendar/plan-editor";
+import type { BrokenLink } from "@/lib/calendar/links";
 import type { ConditionLog } from "@/lib/condition/data";
 import { ConditionForm, conditionText } from "../condition/condition-form";
 
@@ -68,6 +71,8 @@ export function PastSessionApp({ initial }: { initial: PastInitial }) {
   const [editingTime, setEditingTime] = useState(false);
   const [busy, setBusy] = useState(false);
   const [topError, setTopError] = useState<string | null>(null);
+  // 手順2-4：日付を変えると、カレンダーの予定と自分でつないだつながりが外れるとき（変える前に聞く）
+  const [linkConfirm, setLinkConfirm] = useState<{ range: { startedAt: string; endedAt: string }; location: Location; broken: BrokenLink[] } | null>(null);
   // 過去の日付で新しく記録して、最初のセットで回ができたときの知らせ
   const [created, setCreated] = useState(false);
   const [condition, setCondition] = useState<ConditionLog | null>(initial.condition);
@@ -119,8 +124,9 @@ export function PastSessionApp({ initial }: { initial: PastInitial }) {
   }
 
   // 日時を決める（新しく）／変える
-  async function applyTime(range: { startedAt: string; endedAt: string }, location: Location) {
+  async function applyTime(range: { startedAt: string; endedAt: string }, location: Location, allowUnlink = false) {
     setTopError(null);
+    setLinkConfirm(null);
     if (!meta) {
       const m: Meta = { id: initial.newSessionId, persisted: false, ...range, location };
       setMeta(m);
@@ -136,6 +142,14 @@ export function PastSessionApp({ initial }: { initial: PastInitial }) {
     }
     setBusy(true);
     try {
+      if (!allowUnlink) {
+        const ck = await sessionTimeLinkCheckAction(meta.id, range.startedAt);
+        // 確かめられなくても日時の保存は止めない（つながりは DB が正しく外す）
+        if (ck.ok && ck.data.length > 0) {
+          setLinkConfirm({ range, location, broken: ck.data });
+          return false;
+        }
+      }
       const r = await updateSessionTimeAction(meta.id, range.startedAt, range.endedAt);
       if (!r.ok) {
         setTopError(errorMessage(r.code));
@@ -303,8 +317,11 @@ export function PastSessionApp({ initial }: { initial: PastInitial }) {
           canChangeLocation={!meta.persisted}
           submitLabel="この日時にする"
           busy={busy}
-          onSubmit={applyTime}
-          onCancel={() => setEditingTime(false)}
+          onSubmit={(range, location) => applyTime(range, location)}
+          onCancel={() => {
+            setLinkConfirm(null);
+            setEditingTime(false);
+          }}
         />
       ) : (
         <div className="rounded-xl bg-white p-3 shadow-sm dark:bg-zinc-900">
@@ -341,6 +358,16 @@ export function PastSessionApp({ initial }: { initial: PastInitial }) {
             </p>
           )}
         </div>
+      )}
+      {linkConfirm && (
+        <BrokenLinksNotice
+          broken={linkConfirm.broken}
+          timeZone={tz}
+          pending={busy}
+          confirmLabel="外れてもよいので日時を変える"
+          onConfirm={() => void applyTime(linkConfirm.range, linkConfirm.location, true)}
+          onCancel={() => setLinkConfirm(null)}
+        />
       )}
       <TopError text={topError} />
 

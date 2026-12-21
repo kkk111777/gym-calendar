@@ -22,6 +22,21 @@ import {
   type SeriesRow,
   type UndoToken,
 } from "@/lib/calendar/plans";
+import {
+  linkBrokenBySessionTime,
+  linkSession,
+  linksBrokenByEdit,
+  linksBrokenByMove,
+  planChoicesFor,
+  resetSessionLink,
+  sessionChoicesFor,
+  undoLink,
+  unlinkSession,
+  type PlanChoices,
+  type SessionChoices,
+} from "@/lib/calendar/link-store";
+import type { BrokenLink, LinkMode, LinkState, LinkUndo, PlanKey } from "@/lib/calendar/links";
+import { postponeAndLink, undoPostpone, type PostponeDone } from "@/lib/calendar/postpone";
 import { toLocalInputs } from "@/lib/records/time";
 import { createClient } from "@/lib/supabase/server";
 
@@ -104,7 +119,10 @@ export async function planContextAction(seriesId: string | null): Promise<Result
 
 // ---- 保存（作る・直す） -----------------------------------------------------
 //   force＝false のとき、重なりがあれば保存せずに知らせる（code: "overlap"）。「このまま保存」で force＝true
-export type SaveResult = { ok: true; data: null } | { ok: false; code: string; conflicts?: string[]; errors?: string[] };
+//   allowUnlink＝false のとき、自分でつないだ記録とのつながりが外れるなら保存せずに知らせる（code: "link_break"）
+export type SaveResult =
+  | { ok: true; data: null }
+  | { ok: false; code: string; conflicts?: string[]; errors?: string[]; broken?: BrokenLink[] };
 
 export async function savePlanAction(input: {
   mode: "create" | "edit";
@@ -113,6 +131,7 @@ export async function savePlanAction(input: {
   form: unknown;
   newId: unknown;
   force: boolean;
+  allowUnlink?: boolean;
 }): Promise<SaveResult> {
   const f = parseForm(input?.form);
   if (!f || !isId(input?.newId)) return { ok: false, code: "bad_input" };
@@ -156,6 +175,12 @@ export async function savePlanAction(input: {
     if (ov.ok && ov.data.length > 0) return { ok: false, code: "overlap", conflicts: ov.data.map((x) => x.label) };
   }
 
+  if (!create && input.allowUnlink !== true) {
+    const br = await linksBrokenByEdit(s.supabase, target as PlanTarget, scope, f, s.timeZone);
+    if (!br.ok) return { ok: false, code: br.code };
+    if (br.data.length > 0) return { ok: false, code: "link_break", broken: br.data };
+  }
+
   const r = create
     ? await createPlan(s.supabase, input.newId, f, s.timeZone)
     : await editPlan(s.supabase, target as PlanTarget, scope, f, input.newId, s.timeZone);
@@ -179,7 +204,8 @@ export async function movePlanAction(input: {
   newDate: unknown;
   newTime: unknown;
   newId: unknown;
-}): Promise<Result<{ undo: UndoToken; conflicts: string[] }>> {
+  allowUnlink?: boolean;
+}): Promise<{ ok: true; data: { undo: UndoToken; conflicts: string[] } } | { ok: false; code: string; broken?: BrokenLink[] }> {
   const target = parseTarget(input?.target);
   const scope = parseScope(input?.scope) ?? "this";
   const newTime = input?.newTime ?? null;
@@ -188,21 +214,42 @@ export async function movePlanAction(input: {
   }
   const s = await session();
   if (!s) return { ok: false, code: "not_logged_in" };
+  const br = await linksBrokenByMove(s.supabase, target, scope, input.newDate, newTime as string | null, s.timeZone);
+  if (!br.ok) return { ok: false, code: br.code };
+  if (br.data.length > 0 && input.allowUnlink !== true) return { ok: false, code: "link_break", broken: br.data };
   const r = await movePlan(s.supabase, target, scope, input.newDate, newTime as string | null, input.newId, s.timeZone);
   if (!r.ok) return r;
+  if (r.data.type === "event" && br.data.length > 0) {
+    // 1回だけの予定：外れたつながりを「元に戻す」でつなぎ直せるように覚えておく
+    r.data.relink = br.data.map((b) => ({ sessionId: b.sessionId, eventId: (r.data as { id: string }).id }));
+  }
   const ov = await overlapsAfterMove(s.supabase, target, scope, r.data, s.timeZone, s.today);
   return { ok: true, data: { undo: r.data, conflicts: ov.map((x) => x.label) } };
 }
 
 export async function undoMoveAction(token: unknown): Promise<Result<null>> {
-  if (!token || typeof token !== "object") return { ok: false, code: "bad_input" };
+  const parsed = parseMoveUndo(token);
+  if (!parsed) return { ok: false, code: "bad_input" };
+  const s = await session();
+  if (!s) return { ok: false, code: "not_logged_in" };
+  return undoMove(s.supabase, parsed);
+}
+
+function parseMoveUndo(token: unknown): UndoToken | null {
+  if (!token || typeof token !== "object") return null;
   const t = token as Record<string, unknown>;
   let parsed: UndoToken | null = null;
   if (t.type === "event" && isId(t.id) && t.prev && typeof t.prev === "object") {
     const p = t.prev as Record<string, unknown>;
+    const relink = Array.isArray(t.relink)
+      ? (t.relink as Record<string, unknown>[])
+          .filter((l) => isId(l?.sessionId) && isId(l?.eventId))
+          .map((l) => ({ sessionId: l.sessionId as string, eventId: l.eventId as string }))
+      : undefined;
     parsed = {
       type: "event",
       id: t.id,
+      relink,
       prev: {
         all_day: p.all_day === true,
         starts_at: typeof p.starts_at === "string" ? p.starts_at : null,
@@ -214,8 +261,112 @@ export async function undoMoveAction(token: unknown): Promise<Result<null>> {
   } else if (t.type === "series" && t.snapshot && typeof t.snapshot === "object" && (t.removeId === null || isId(t.removeId))) {
     parsed = { type: "series", snapshot: t.snapshot, removeId: t.removeId as string | null };
   }
+  return parsed;
+}
+
+// =====================================================================
+// 予定と記録のつなぎ（手順2-4）
+// =====================================================================
+function parseKey(v: unknown): PlanKey | null {
+  if (!v || typeof v !== "object") return null;
+  const k = v as Record<string, unknown>;
+  if (isId(k.eventId) && (k.seriesId === null || k.seriesId === undefined)) return { eventId: k.eventId, seriesId: null, occurrenceDate: null };
+  if (isId(k.seriesId) && isDate(k.occurrenceDate) && (k.eventId === null || k.eventId === undefined)) {
+    return { eventId: null, seriesId: k.seriesId, occurrenceDate: k.occurrenceDate };
+  }
+  return null;
+}
+
+function parseState(v: unknown): LinkState | null {
+  if (!v || typeof v !== "object") return null;
+  const t = v as Record<string, unknown>;
+  const mode = t.mode as LinkMode;
+  if (mode !== "auto" && mode !== "manual" && mode !== "off") return null;
+  if (t.eventId === null && t.seriesId === null) return { mode, eventId: null, seriesId: null, occurrenceDate: null };
+  const key = parseKey({ eventId: t.eventId ?? undefined, seriesId: t.seriesId ?? undefined, occurrenceDate: t.occurrenceDate });
+  return key ? { mode, ...key } : null;
+}
+
+// 予定から「記録とつなぐ」：その日の記録の一覧
+export async function sessionChoicesAction(input: { key: unknown; startDate: unknown; endDate: unknown }): Promise<Result<SessionChoices>> {
+  const key = parseKey(input?.key);
+  if (!key || !isDate(input?.startDate) || !isDate(input?.endDate)) return { ok: false, code: "bad_input" };
+  const s = await session();
+  if (!s) return { ok: false, code: "not_logged_in" };
+  return sessionChoicesFor(s.supabase, key, { startDate: input.startDate, endDate: input.endDate }, s.timeZone);
+}
+
+// 記録から「予定とつなぐ」「つなぎ先を変更する」：その日の予定の一覧
+export async function planChoicesAction(sessionId: unknown): Promise<Result<PlanChoices>> {
+  if (!isId(sessionId)) return { ok: false, code: "bad_input" };
+  const s = await session();
+  if (!s) return { ok: false, code: "not_logged_in" };
+  return planChoicesFor(s.supabase, sessionId, s.timeZone);
+}
+
+export async function linkAction(input: { sessionId: unknown; key: unknown }): Promise<Result<LinkUndo>> {
+  const key = parseKey(input?.key);
+  if (!isId(input?.sessionId) || !key) return { ok: false, code: "bad_input" };
+  const s = await session();
+  if (!s) return { ok: false, code: "not_logged_in" };
+  return linkSession(s.supabase, input.sessionId, key);
+}
+
+export async function unlinkAction(sessionId: unknown): Promise<Result<LinkUndo>> {
+  if (!isId(sessionId)) return { ok: false, code: "bad_input" };
+  const s = await session();
+  if (!s) return { ok: false, code: "not_logged_in" };
+  return unlinkSession(s.supabase, sessionId);
+}
+
+export async function resetLinkAction(sessionId: unknown): Promise<Result<LinkUndo>> {
+  if (!isId(sessionId)) return { ok: false, code: "bad_input" };
+  const s = await session();
+  if (!s) return { ok: false, code: "not_logged_in" };
+  return resetSessionLink(s.supabase, sessionId);
+}
+
+function parseLinkUndo(token: unknown): LinkUndo | null {
+  if (!token || typeof token !== "object") return null;
+  const t = token as Record<string, unknown>;
+  const before = parseState(t.before);
+  const after = parseState(t.after);
+  if (!isId(t.sessionId) || !before || !after) return null;
+  return { sessionId: t.sessionId, before, after };
+}
+
+export async function undoLinkAction(token: unknown): Promise<Result<{ differs: boolean }>> {
+  const parsed = parseLinkUndo(token);
   if (!parsed) return { ok: false, code: "bad_input" };
   const s = await session();
   if (!s) return { ok: false, code: "not_logged_in" };
-  return undoMove(s.supabase, parsed);
+  return undoLink(s.supabase, parsed);
+}
+
+// 前倒し・延期：別の日の予定を記録の日に動かしてつなぐ（2026-12-20 本人決定）。重なりも返す
+export async function postponeLinkAction(input: { sessionId: unknown; key: unknown; newId: unknown }): Promise<Result<PostponeDone>> {
+  const key = parseKey(input?.key);
+  if (!isId(input?.sessionId) || !key || !isId(input?.newId)) return { ok: false, code: "bad_input" };
+  const s = await session();
+  if (!s) return { ok: false, code: "not_logged_in" };
+  return postponeAndLink(s.supabase, input.sessionId, key, input.newId, s.timeZone, s.today);
+}
+
+export async function undoPostponeAction(token: unknown): Promise<Result<null>> {
+  if (!token || typeof token !== "object") return { ok: false, code: "bad_input" };
+  const t = token as Record<string, unknown>;
+  const link = parseLinkUndo(t.link);
+  const move = parseMoveUndo(t.move);
+  if (!link || !move) return { ok: false, code: "bad_input" };
+  const s = await session();
+  if (!s) return { ok: false, code: "not_logged_in" };
+  return undoPostpone(s.supabase, { link, move });
+}
+
+// 記録の日時を変える前の確かめ（過去の記録の画面から）
+export async function sessionTimeLinkCheckAction(sessionId: unknown, startedAt: unknown): Promise<Result<BrokenLink[]>> {
+  if (!isId(sessionId) || typeof startedAt !== "string" || Number.isNaN(Date.parse(startedAt))) return { ok: false, code: "bad_input" };
+  const s = await session();
+  if (!s) return { ok: false, code: "not_logged_in" };
+  return linkBrokenBySessionTime(s.supabase, sessionId, startedAt, s.timeZone);
 }

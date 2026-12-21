@@ -35,10 +35,31 @@ import {
 } from "@/lib/calendar/entries";
 import { wallClock, type Scope } from "@/lib/calendar/edit";
 import type { UndoToken } from "@/lib/calendar/plans";
+import type { PostponeUndo } from "@/lib/calendar/postpone";
 import { formatClock, formatDay, toLocalInputs } from "@/lib/records/time";
-import { DetailPopup, type Anchor } from "./detail-popup";
-import { deletePlanAction, loadCalendarAction, movePlanAction, undoMoveAction } from "./actions";
-import { DeleteDialog, PlanEditor, ScopeDialog, dateText, errorMessage, type EditorRequest } from "./plan-editor";
+import { DetailPopup, type Anchor, type LinkOp } from "./detail-popup";
+import type { BrokenLink, LinkUndo, PlanKey } from "@/lib/calendar/links";
+import {
+  deletePlanAction,
+  loadCalendarAction,
+  movePlanAction,
+  resetLinkAction,
+  undoLinkAction,
+  undoMoveAction,
+  undoPostponeAction,
+  unlinkAction,
+} from "./actions";
+import { LinkPicker, type PickerRequest } from "./link-picker";
+import {
+  BrokenLinksNotice,
+  DeleteDialog,
+  PlanEditor,
+  ScopeDialog,
+  Sheet,
+  dateText,
+  errorMessage,
+  type EditorRequest,
+} from "./plan-editor";
 
 type Ask =
   | { purpose: "edit" | "delete"; entry: Entry }
@@ -46,7 +67,22 @@ type Ask =
 
 type DeleteAsk = { entry: Entry; scope: Scope; newId: string };
 
-type Toast = { message: string; conflicts: string[]; undo: UndoToken | null };
+type Toast = {
+  message: string;
+  conflicts: string[];
+  undo: UndoToken | null;
+  linkUndo?: LinkUndo | null;
+  postponeUndo?: PostponeUndo | null;
+};
+
+// ドラッグで動かすと「自分でつないだ」つながりが外れるとき、動かす前に聞く
+type MoveConfirm = { entry: Entry; scope: Scope; newDate: string; newTime: string | null; revert: () => void; broken: BrokenLink[] };
+
+function planKeyOf(ref: PlanRef): PlanKey {
+  return ref.source === "single"
+    ? { eventId: ref.eventId, seriesId: null, occurrenceDate: null }
+    : { eventId: null, seriesId: ref.seriesId, occurrenceDate: ref.occurrenceDate };
+}
 
 function targetOf(ref: PlanRef) {
   return ref.source === "single"
@@ -70,6 +106,8 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
   const [toast, setToast] = useState<Toast | null>(null);
   const [busy, setBusy] = useState(false); // 動かす・元に戻すの途中
   const [actionError, setActionError] = useState<string | null>(null);
+  const [picker, setPicker] = useState<PickerRequest | null>(null);
+  const [moveConfirm, setMoveConfirm] = useState<MoveConfirm | null>(null);
   const lastRange = useRef<{ start: string; end: string } | null>(null);
   const requestNo = useRef(0);
 
@@ -206,12 +244,16 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
   }
 
   // ---- 動かす（ドラッグ） ------------------------------------------------------
-  async function doMove(entry: Entry, scope: Scope, newDate: string, newTime: string | null, revert: () => void) {
+  async function doMove(entry: Entry, scope: Scope, newDate: string, newTime: string | null, revert: () => void, allowUnlink = false) {
     const ref = entry.detail.ref as PlanRef;
     setBusy(true);
     setActionError(null);
-    const r = await movePlanAction({ target: targetOf(ref), scope, newDate, newTime, newId: crypto.randomUUID() });
+    const r = await movePlanAction({ target: targetOf(ref), scope, newDate, newTime, newId: crypto.randomUUID(), allowUnlink });
     setBusy(false);
+    if (!r.ok && r.code === "link_break") {
+      setMoveConfirm({ entry, scope, newDate, newTime, revert, broken: r.broken ?? [] }); // 動かす前に聞く（まだ動いていない）
+      return;
+    }
     if (!r.ok) {
       revert(); // 元の位置に戻す
       setActionError(`動かせませんでした。予定は元の位置のままです。${errorMessage(r.code)}`);
@@ -253,7 +295,37 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
   );
 
   async function undo() {
-    if (!toast?.undo || busy) return;
+    if (busy) return;
+    if (toast?.postponeUndo) {
+      setBusy(true);
+      const r = await undoPostponeAction(toast.postponeUndo);
+      setBusy(false);
+      setToast(r.ok ? { message: "元に戻しました（予定は元の日に戻り、つながりも前の状態に戻りました）。", conflicts: [], undo: null } : null);
+      if (!r.ok) setActionError(`元に戻せませんでした（予定もつながりも、動かしたあとのままです）。${errorMessage(r.code)}`);
+      reload();
+      return;
+    }
+    if (toast?.linkUndo) {
+      setBusy(true);
+      const r = await undoLinkAction(toast.linkUndo);
+      setBusy(false);
+      if (!r.ok) {
+        setToast(null);
+        setActionError(`元に戻せませんでした。${errorMessage(r.code)}`);
+        reload();
+        return;
+      }
+      setToast({
+        message: r.data.differs
+          ? "元に戻しました。ただ、その間に予定や記録が変わったため、自動のつなぎ先が前と違います。"
+          : "元に戻しました。",
+        conflicts: [],
+        undo: null,
+      });
+      reload();
+      return;
+    }
+    if (!toast?.undo) return;
     setBusy(true);
     const r = await undoMoveAction(toast.undo);
     setBusy(false);
@@ -264,6 +336,47 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
     }
     setToast({ message: "元に戻しました。", conflicts: [], undo: null });
     reload();
+  }
+
+  // ---- つなぎ（手順2-4） --------------------------------------------------------
+  async function onLink(entry: Entry, op: LinkOp) {
+    if (busy) return;
+    setActionError(null);
+    const ref = entry.detail.ref;
+    const sessionId = entry.detail.session?.id ?? null;
+    if (op === "pick-session" && ref) {
+      setSelected(null);
+      setPicker({ mode: "session", planKey: planKeyOf(ref), startDate: ref.startDate, endDate: ref.endDate, planTitle: ref.title });
+      return;
+    }
+    if ((op === "pick-plan" || op === "change") && sessionId) {
+      setSelected(null);
+      setPicker({ mode: "plan", sessionId, change: op === "change" });
+      return;
+    }
+    if ((op === "unlink" || op === "reset") && sessionId) {
+      setBusy(true);
+      const r = op === "unlink" ? await unlinkAction(sessionId) : await resetLinkAction(sessionId);
+      setBusy(false);
+      setSelected(null);
+      if (!r.ok) {
+        setActionError(errorMessage(r.code));
+        reload();
+        return;
+      }
+      setToast({
+        message:
+          op === "unlink"
+            ? "つなぎを外しました。この記録は、自動ではつながりません（記録も予定も消えていません）。"
+            : r.data.after.eventId || r.data.after.seriesId
+              ? "自動に戻しました。自動の判定で予定につながりました。"
+              : "自動に戻しました。いまは自動でつながる予定がありません。",
+        conflicts: [],
+        undo: null,
+        linkUndo: r.data,
+      });
+      reload();
+    }
   }
 
   function pickScope(scope: Scope) {
@@ -308,7 +421,7 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            {toast.undo && (
+            {(toast.undo || toast.linkUndo || toast.postponeUndo) && (
               <button
                 type="button"
                 disabled={busy}
@@ -392,6 +505,8 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
           onClose={closeDetail}
           onEdit={() => startEdit(selected.entry)}
           onDelete={() => startDelete(selected.entry)}
+          onLink={(op) => void onLink(selected.entry, op)}
+          linkBusy={busy}
         />
       )}
 
@@ -407,6 +522,57 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
             reload();
           }}
         />
+      )}
+
+      {picker && (
+        <LinkPicker
+          request={picker}
+          timeZone={timeZone}
+          onClose={() => {
+            setPicker(null);
+            reload();
+          }}
+          onLinked={(undo, message) => {
+            setPicker(null);
+            setToast({ message, conflicts: [], undo: null, linkUndo: undo });
+            reload();
+          }}
+          onPostponed={(undo, message, conflicts) => {
+            setPicker(null);
+            setToast({ message, conflicts, undo: null, postponeUndo: undo });
+            reload();
+          }}
+        />
+      )}
+
+      {moveConfirm && (
+        <Sheet
+          title="予定を動かす"
+          onClose={
+            busy
+              ? undefined
+              : () => {
+                  moveConfirm.revert();
+                  setMoveConfirm(null);
+                }
+          }
+        >
+          <BrokenLinksNotice
+            broken={moveConfirm.broken}
+            timeZone={timeZone}
+            pending={busy}
+            confirmLabel="外れてもよいので動かす"
+            onConfirm={() => {
+              const m = moveConfirm;
+              setMoveConfirm(null);
+              void doMove(m.entry, m.scope, m.newDate, m.newTime, m.revert, true);
+            }}
+            onCancel={() => {
+              moveConfirm.revert();
+              setMoveConfirm(null);
+            }}
+          />
+        </Sheet>
       )}
 
       {ask && (
@@ -435,6 +601,7 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
 
       <p className="px-2 text-xs leading-5 text-zinc-500">
         日付や時間を押しても予定を足せます。予定を押すと中身が出て、✎ で日時やメモを直せます（🗑 で消す）。
+        予定と記録のつながりは、中身の「🔗 つなぐ」「✂ 外す」「↺ 自動に戻す」で自分で直せます。
         {isDesktop ? "予定を引っぱって動かすこともできます（動かしたあと「元に戻す」もできます）。" : ""}
         筋トレと運動記録は、それぞれの記録画面で入れるとここに出ます。予定を直したり消したりしても、記録は変わりません。
       </p>

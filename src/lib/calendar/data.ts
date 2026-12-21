@@ -10,7 +10,7 @@ import { INTENSITY, activityName, type ActivityCode } from "../activity/types.ts
 
 export type Result<T> = { ok: true; data: T } | { ok: false; code: string };
 
-const SESSION_COLUMNS = "id, started_at, ended_at, location, workout_sets(exercise_id, created_at, exercises(name))";
+const SESSION_COLUMNS = "id, started_at, ended_at, location, calendar_link_mode, workout_sets(exercise_id, created_at, exercises(name))";
 
 function toRow(r: Record<string, unknown>): CalendarRow {
   return {
@@ -51,6 +51,7 @@ function toSession(r: Record<string, unknown>): SessionRow {
     location: r.location as SessionRow["location"],
     exerciseNames: names,
     setCount: sets.length,
+    linkMode: (r.calendar_link_mode as SessionRow["linkMode"]) ?? "auto",
   };
 }
 

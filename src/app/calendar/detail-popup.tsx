@@ -9,10 +9,14 @@
 import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ENTRY_STYLE, type Entry } from "@/lib/calendar/entries";
+import { linkOps, type LinkOp } from "@/lib/calendar/links";
 import { formatClock, formatDay } from "@/lib/records/time";
 import { Sheet } from "./plan-editor";
 
 export type Anchor = { top: number; left: number; right: number; bottom: number };
+
+// 手順2-4：つなぎの操作
+export type { LinkOp };
 
 const POPUP_WIDTH = 360;
 const GAP = 8;
@@ -25,6 +29,8 @@ export function DetailPopup({
   onClose,
   onEdit,
   onDelete,
+  onLink,
+  linkBusy,
 }: {
   entry: Entry;
   anchor: Anchor | null;
@@ -33,6 +39,8 @@ export function DetailPopup({
   onClose: () => void;
   onEdit: () => void;
   onDelete: () => void;
+  onLink: (op: LinkOp) => void;
+  linkBusy: boolean;
 }) {
   const style = ENTRY_STYLE[entry.type];
   const canEdit = entry.detail.ref !== null;
@@ -42,6 +50,7 @@ export function DetailPopup({
       <Sheet title={`${style.mark} ${entry.detail.heading}`} onClose={onClose}>
         <ActionBar canEdit={canEdit} onEdit={onEdit} onDelete={onDelete} />
         <DetailBody entry={entry} timeZone={timeZone} />
+        <LinkActions entry={entry} onLink={onLink} busy={linkBusy} />
       </Sheet>
     );
   }
@@ -69,6 +78,7 @@ export function DetailPopup({
         </div>
       </div>
       <DetailBody entry={entry} timeZone={timeZone} />
+      <LinkActions entry={entry} onLink={onLink} busy={linkBusy} />
     </Popover>
   );
 }
@@ -207,7 +217,6 @@ function DetailBody({ entry, timeZone }: { entry: Entry; timeZone: string }) {
                 ? "セットはまだありません"
                 : `${d.session.exerciseNames.length}種目・${d.session.setCount}セット（${d.session.exerciseNames.join("、")}）`}
             </Row>
-            {d.linkMode === "manual" && <Row label="つなぎ方">自分でつないだ記録</Row>}
           </>
         )}
         {d.activity && (
@@ -218,6 +227,7 @@ function DetailBody({ entry, timeZone }: { entry: Entry; timeZone: string }) {
           </>
         )}
         {d.memo && <Row label="メモ">{d.memo}</Row>}
+        {linkText(entry) && <Row label="つなぎ方">{linkText(entry)}</Row>}
       </dl>
 
       {(d.session || d.activity) && (
@@ -265,4 +275,47 @@ function rangeLabel(startIso: string, endIso: string, timeZone: string) {
   const st = formatClock(startIso, timeZone);
   const et = formatClock(endIso, timeZone);
   return sd === ed ? `${sd} ${st}〜${et}` : `${sd} ${st} 〜 ${ed} ${et}`;
+}
+
+// ---- 手順2-4：つなぎ方の説明とボタン ----------------------------------------------
+function linkText(entry: Entry): string | null {
+  const m = entry.detail.linkMode;
+  if (entry.type === "done") {
+    return m === "manual"
+      ? "自分でつないだ（予定や記録を足しても、自動の判定では変わりません）"
+      : "自動でつながっています（予定や記録を変えると、判定し直します）";
+  }
+  if (entry.type === "workout") {
+    return m === "off" ? "自分で外した記録（自動ではつながりません）" : "どの予定ともつながっていません";
+  }
+  return null;
+}
+
+
+const OP_LABEL: Record<LinkOp, string> = {
+  "pick-session": "🔗 記録とつなぐ",
+  "pick-plan": "🔗 予定とつなぐ",
+  change: "🔁 つなぎ先を変更する",
+  unlink: "✂ つなぎを外す",
+  reset: "↺ 自動に戻す",
+};
+
+function LinkActions({ entry, onLink, busy }: { entry: Entry; onLink: (op: LinkOp) => void; busy: boolean }) {
+  const ops = linkOps(entry);
+  if (ops.length === 0) return null;
+  return (
+    <div className="mt-4 flex flex-wrap gap-2 border-t border-zinc-200 pt-3 text-sm dark:border-zinc-700">
+      {ops.map((op) => (
+        <button
+          key={op}
+          type="button"
+          disabled={busy}
+          onClick={() => onLink(op)}
+          className="min-h-11 rounded-lg border border-emerald-600 px-3 font-bold text-emerald-800 hover:bg-emerald-50 disabled:opacity-50 dark:text-emerald-300 dark:hover:bg-emerald-950"
+        >
+          {OP_LABEL[op]}
+        </button>
+      ))}
+    </div>
+  );
 }

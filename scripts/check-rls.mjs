@@ -7,6 +7,8 @@
 // 手順9-4で、体調（前日チェック1日1つ・上書きの許し・ジムの後は自分の終えた回だけ）の確認を足した。
 // 手順9-5で、運動記録（標準の種類・自由入力・自動変換・二重登録の防止・未来の日付）の確認を足した。
 // フェーズ2 手順2-1でカレンダー（[16]）、手順2-3で予定の追加・直す・動かす・消す・元に戻す（[17]）の確認を足した。
+// 手順2-4で、予定と記録のつなぎ（つなぐ・変更・外す・自動に戻す・元に戻す・同時操作・日付を変える前の確認）（[18]）を足した。
+// 2026-12-20、ほかの日の予定を記録の日に動かしてつなぐ「延期」（[18-2]）を足した。
 //
 // 使い方（gym-calendar フォルダで）：
 //   node --env-file=.env.local --env-file=.env.test.local scripts/check-rls.mjs
@@ -58,6 +60,19 @@ import {
   movePlan,
   undoMove,
 } from "../src/lib/calendar/plans.ts";
+import {
+  linkBrokenBySessionTime,
+  linkSession,
+  linksBrokenByEdit,
+  linksBrokenByMove,
+  planChoicesFor,
+  readLink,
+  resetSessionLink,
+  sessionChoicesFor,
+  undoLink,
+  unlinkSession,
+} from "../src/lib/calendar/link-store.ts";
+import { postponeAndLink, undoPostpone } from "../src/lib/calendar/postpone.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -1044,6 +1059,246 @@ async function main() {
     const lk3 = await c1.from("workout_sessions").select("calendar_series_id, calendar_link_mode").eq("id", sid).single();
     check(await recordOf() === rec0 && lk3.data?.calendar_series_id === null,
       "予定を全部消しても、筋トレの記録と運動記録は残り中身も同じ（つながりだけ外れる）", JSON.stringify(lk3.data));
+  }
+
+  console.log("\n[18] 予定と記録のつなぎ（フェーズ2 手順2-4）");
+  {
+    // 2000年3月を使う。2000-03-06＝月
+    const TZ = "Asia/Tokyo";
+    const D = "2000-03-06";
+    const form = (o) => ({ kind: "gym", title: `${tag}_2-4`, memo: "", allDay: false, date: D, startTime: "18:00",
+      durationMin: 60, endDate: D, repeat: false, weekdays: [1], startsOn: D, untilOn: null, ...o });
+    const A = crypto.randomUUID();
+    const B = crypto.randomUUID();
+    cal.c1Events.push(A, B);
+    await createPlan(c1, A, form({ title: `${tag}_A` }), TZ);
+    await createPlan(c1, B, form({ title: `${tag}_B`, startTime: "20:00" }), TZ);
+    const keyA = { eventId: A, seriesId: null, occurrenceDate: null };
+    const keyB = { eventId: B, seriesId: null, occurrenceDate: null };
+    const near = { startDate: D, endDate: D };
+    const mk = async (client, at, location) => {
+      const id = crypto.randomUUID();
+      (client === c1 ? pastSessions : cal.c2Sessions).push(id);
+      const end = new Date(Date.parse(at) + 3600000).toISOString();
+      const r = await savePastSet(client, { setId: crypto.randomUUID(), sessionId: id, startedAt: at, endedAt: end, location,
+        exerciseId: COMMON_BENCH, recordType: "weight_reps", weightKg: 40, reps: 10, durationSec: null, rir: null, isUnusual: false });
+      if (!r.ok) throw new Error(`記録を作れません：${r.code}`);
+      return id;
+    };
+    const S1 = await mk(c1, "2000-03-06T18:05:00+09:00", "gym");
+    const S2 = await mk(c1, "2000-03-06T20:10:00+09:00", "home");
+    const S3 = await mk(c1, "2000-03-07T18:00:00+09:00", "gym");
+    const st = async (id) => {
+      const r = await readLink(c1, id);
+      return r.ok ? `${r.data.mode}:${r.data.eventId === A ? "A" : r.data.eventId === B ? "B" : r.data.eventId ? "?" : "-"}` : r.code;
+    };
+    const holders = async (ev) => (await c1.from("workout_sessions").select("id").eq("calendar_event_id", ev)).data?.length ?? -1;
+
+    check(await st(S1) === "auto:A" && await st(S2) === "auto:-", "（準備）ジムの記録は近い予定Aに自動でつながる。自宅の記録はつながらない", `${await st(S1)} ${await st(S2)}`);
+
+    // 一覧
+    const sc = await sessionChoicesFor(c1, keyA, near, TZ);
+    const scIds = sc.ok ? sc.data.choices.map((c) => `${c.session.id === S1 ? "S1" : c.session.id === S2 ? "S2" : "?"}:${c.state}`) : [];
+    check(sc.ok && JSON.stringify(scIds) === JSON.stringify(["S1:current", "S2:free"]), "予定Aの一覧：その日の記録だけ（翌日の記録は出ない）", JSON.stringify(scIds));
+    const pc = await planChoicesFor(c1, S2, TZ);
+    const pcIds = pc.ok ? pc.data.choices.map((c) => `${c.plan.key.eventId === A ? "A" : c.plan.key.eventId === B ? "B" : "?"}:${c.state}`) : [];
+    check(pc.ok && JSON.stringify(pcIds) === JSON.stringify(["A:auto_other", "B:free"]), "記録S2の一覧：その日の予定と、いまのつながり", JSON.stringify(pcIds));
+
+    // つなぐ：自動でつながっていた相手は外れて、判定し直される
+    const l1 = await linkSession(c1, S2, keyA);
+    check(l1.ok && await st(S2) === "manual:A" && await st(S1) === "auto:B" && await holders(A) === 1,
+      "自宅の記録S2を予定Aに手でつなぐ。Aの自動の相手S1は外れ、Bに自動でつながり直す。Aにつながる記録は1つだけ", `${await st(S1)} ${await st(S2)}`);
+    const pc2 = await planChoicesFor(c1, S1, TZ);
+    const aRow = pc2.ok ? pc2.data.choices.find((c) => c.plan.key.eventId === A) : null;
+    check(aRow?.state === "manual_other" && aRow.selectable === false, "ほかの記録と手でつないだ予定は、一覧で選べない");
+    const taken = await linkSession(c1, S1, keyA);
+    check(!taken.ok && taken.code === "calendar_target_taken" && await st(S1) === "auto:B", "それでもつなごうとすると断られ、S1の元のつながり（B）は残る", JSON.stringify(taken));
+
+    // つなぎ先の変更（外さずに直接）
+    const l2 = await linkSession(c1, S2, keyB);
+    check(l2.ok && await st(S2) === "manual:B" && await st(S1) === "auto:A", "S2のつなぎ先をAからBへ直接変える。S1はAに自動でつながり直す", `${await st(S1)} ${await st(S2)}`);
+    const u2 = await undoLink(c1, l2.data);
+    check(u2.ok && !u2.data.differs && await st(S2) === "manual:A" && await st(S1) === "auto:B", "元に戻す：S2は手でAに、S1は自動でBに戻る（つなぎ方も元どおり）", `${await st(S1)} ${await st(S2)}`);
+
+    // 外す → 元に戻す
+    const l3 = await unlinkSession(c1, S2);
+    check(l3.ok && await st(S2) === "off:-" && await st(S1) === "auto:A", "外す：S2は「自分で外した」、空いたAにS1が自動でつながる", `${await st(S1)} ${await st(S2)}`);
+    const S4 = await mk(c1, "2000-03-06T20:00:00+09:00", "home");
+    check(await st(S2) === "off:-", "新しい記録を足しても、自分で外した状態はそのまま");
+    const u3 = await undoLink(c1, l3.data);
+    check(u3.ok && await st(S2) === "manual:A" && await st(S1) === "auto:B", "元に戻す：S2は手でAに戻り、S1はBへ", `${await st(S1)} ${await st(S2)}`);
+
+    // 自動に戻す → 元に戻す
+    const l4 = await resetSessionLink(c1, S2);
+    check(l4.ok && await st(S2) === "auto:-" && await st(S1) === "auto:A", "自動に戻す：自宅の記録S2は自動ではつながらない。AはS1へ", `${await st(S1)} ${await st(S2)}`);
+    const u4 = await undoLink(c1, l4.data);
+    check(u4.ok && await st(S2) === "manual:A", "元に戻す：手でつないだ状態に戻る");
+
+    // 手でつないだ状態は、ジムの記録を足しても変わらない（時刻がぴったりの記録でも）
+    const S5 = await mk(c1, "2000-03-06T18:00:00+09:00", "gym");
+    check(await st(S2) === "manual:A" && await st(S5) !== "auto:A", "時刻ぴったりのジムの記録を足しても、Aは手でつないだS2のまま", `${await st(S2)} ${await st(S5)}`);
+
+    // 元に戻す：ほかで変わっていたら戻さない
+    const l5 = await linkSession(c1, S4, keyB);
+    await unlinkSession(c1, S4); // 別の端末で変えた、のつもり
+    const u5 = await undoLink(c1, l5.data);
+    check(!u5.ok && u5.code === "changed_elsewhere" && await st(S4) === "off:-", "別の端末でつなぎが変わっていたら、元に戻さない", JSON.stringify(u5));
+
+    // 同時に2つの記録を同じ予定へ手でつなぐ → 片方だけ
+    await resetSessionLink(c1, S4);
+    const both = await Promise.all([linkSession(c1, S1, keyB), linkSession(c1, S4, keyB)]);
+    const okCount = both.filter((r) => r.ok).length;
+    check(okCount === 1 && await holders(B) === 1, "同時に2つの記録を同じ予定へつなぐと、1つだけ成功し、重ならない", JSON.stringify(both.map((r) => r.ok || r.code)));
+
+    // 日付を変える前の確認
+    const mv1 = await linksBrokenByMove(c1, { source: "single", eventId: A }, "this", "2000-03-07", "18:00", TZ);
+    check(mv1.ok && mv1.data.length === 1 && mv1.data[0].sessionId === S2, "予定Aを別の日に動かす前：手でつないだS2が外れると分かる", JSON.stringify(mv1));
+    const mv2 = await linksBrokenByMove(c1, { source: "single", eventId: A }, "this", D, "07:00", TZ);
+    check(mv2.ok && mv2.data.length === 0, "同じ日の中で時刻だけ変える：外れない");
+    const ed1 = await linksBrokenByEdit(c1, { source: "single", eventId: A }, "this", form({ title: `${tag}_A`, date: "2000-03-08" }), TZ);
+    check(ed1.ok && ed1.data.length === 1, "予定Aの日付を入力欄で変える前：外れると分かる");
+    const ed2 = await linksBrokenByEdit(c1, { source: "single", eventId: A }, "this", form({ title: `${tag}_A`, startTime: "21:00" }), TZ);
+    check(ed2.ok && ed2.data.length === 0, "同じ日の中で時刻を変える：外れない");
+    const tm1 = await linkBrokenBySessionTime(c1, S2, "2000-03-08T10:00:00+09:00", TZ);
+    const tm2 = await linkBrokenBySessionTime(c1, S2, "2000-03-06T09:00:00+09:00", TZ);
+    check(tm1.ok && tm1.data.length === 1 && tm2.ok && tm2.data.length === 0, "記録の日付を変える前：別の日なら外れる、同じ日なら外れない");
+
+    // 動かして外れたつながりは、ドラッグの「元に戻す」でつなぎ直す
+    const mv = await movePlan(c1, { source: "single", eventId: A }, "this", "2000-03-07", "18:00", crypto.randomUUID(), TZ);
+    check(mv.ok && await st(S2) === "off:-", "（確認のあと）Aを別の日へ動かすと、S2は「自分で外した」になる（記録は残る）");
+    const um = await undoMove(c1, { ...mv.data, relink: [{ sessionId: S2, eventId: A }] });
+    check(um.ok && await st(S2) === "manual:A", "ドラッグの「元に戻す」で、予定もつながりも元どおり", JSON.stringify(um));
+
+    // アカウント2：見えない・つなげない・外せない
+    const t2 = await mk(c2, "2000-03-06T18:30:00+09:00", "gym");
+    const x1 = await linkSession(c2, S1, keyA);
+    check(!x1.ok, "アカウント2：アカウント1の記録をつなげない", JSON.stringify(x1));
+    const x2 = await linkSession(c2, t2, keyA);
+    check(!x2.ok && (await c2.from("workout_sessions").select("calendar_event_id").eq("id", t2).single()).data?.calendar_event_id === null,
+      "アカウント2：自分の記録をアカウント1の予定につなげない（DB が断る）", JSON.stringify(x2));
+    const raw = await c2.from("workout_sessions").update({ calendar_event_id: A, calendar_link_mode: "manual" }).eq("id", t2).select("id");
+    check(!!raw.error || (raw.data?.length ?? 0) === 0 || (await c2.from("workout_sessions").select("calendar_event_id").eq("id", t2).single()).data?.calendar_event_id === null,
+      "アカウント2：表を直接書きかえても、アカウント1の予定にはつながらない", raw.error?.message);
+    const before1 = await st(S1);
+    const x3 = await unlinkSession(c2, S1);
+    const x4 = await resetSessionLink(c2, S1);
+    check(!x3.ok && !x4.ok && await st(S1) === before1, "アカウント2：アカウント1の記録を外せない・自動に戻せない");
+    const x5 = await sessionChoicesFor(c2, keyA, near, TZ);
+    const x6 = await planChoicesFor(c2, S1, TZ);
+    check(!x5.ok && !x6.ok, "アカウント2：アカウント1の予定・記録の一覧を見られない");
+    const x7 = await undoLink(c2, { sessionId: S2, before: { mode: "off", ...keyA, eventId: null }, after: { mode: "manual", ...keyA } });
+    check(!x7.ok && await st(S2) === "manual:A", "アカウント2：アカウント1の「元に戻す」を使えない");
+
+    // 消す：予定を消しても記録は残る／記録を消しても予定は残る
+    await c1.from("calendar_events").delete().eq("id", A);
+    const s2row = await c1.from("workout_sessions").select("id, calendar_link_mode, calendar_event_id").eq("id", S2).single();
+    check(s2row.data?.id === S2 && s2row.data.calendar_event_id === null && s2row.data.calendar_link_mode === "off",
+      "予定Aを消しても、記録S2は残る（つながりだけ外れ「自分で外した」に）", JSON.stringify(s2row.data));
+    await deleteSession(c1, S4);
+    await deleteSession(c1, S1);
+    check((await c1.from("calendar_events").select("id").eq("id", B)).data?.length === 1, "記録を消しても、予定Bは残る");
+    void S3;
+  }
+
+  console.log("\n[18-2] 前倒し・延期：別の日の予定を記録の日に動かしてつなぐ（2026-12-20、重なりの知らせ 12-21）");
+  {
+    // 2000年4月を使う。2000-04-03＝月
+    const TZ = "Asia/Tokyo";
+    const TODAY = "2000-04-01"; // 重なりの調べ（繰り返しは今日から8週間）に使う日
+    const form = (o) => ({ kind: "gym", title: `${tag}_延期`, memo: "", allDay: false, date: "2000-04-05", startTime: "18:00",
+      durationMin: 60, endDate: "2000-04-05", repeat: false, weekdays: [1], startsOn: "2000-04-05", untilOn: null, ...o });
+    const P = crypto.randomUUID();
+    const Q = crypto.randomUUID();
+    const FAR = crypto.randomUUID();
+    const R = crypto.randomUUID();
+    cal.c1Events.push(P, Q, FAR);
+    cal.c1Series.push(R);
+    await createPlan(c1, P, form({ title: `${tag}_P` }), TZ);
+    await createPlan(c1, Q, form({ title: `${tag}_Q`, date: "2000-04-10", endDate: "2000-04-10" }), TZ);
+    await createPlan(c1, FAR, form({ title: `${tag}_FAR`, date: "2000-05-10", endDate: "2000-05-10" }), TZ);
+    await createPlan(c1, R, form({ title: `${tag}_R`, repeat: true, weekdays: [4], startTime: "19:00", startsOn: "2000-04-06", untilOn: "2000-04-27" }), TZ);
+    const keyQ = { eventId: Q, seriesId: null, occurrenceDate: null };
+    const keyR13 = { eventId: null, seriesId: R, occurrenceDate: "2000-04-13" };
+    const mk = async (client, at) => {
+      const id = crypto.randomUUID();
+      (client === c1 ? pastSessions : cal.c2Sessions).push(id);
+      const r = await savePastSet(client, { setId: crypto.randomUUID(), sessionId: id, startedAt: at,
+        endedAt: new Date(Date.parse(at) + 3600000).toISOString(), location: "gym",
+        exerciseId: COMMON_BENCH, recordType: "weight_reps", weightKg: 40, reps: 10, durationSec: null, rir: null, isUnusual: false });
+      if (!r.ok) throw new Error(`記録を作れません：${r.code}`);
+      return id;
+    };
+    const Y = await mk(c1, "2000-04-05T18:10:00+09:00"); // 予定Pに自動でつながる
+    const X = await mk(c1, "2000-04-15T10:00:00+09:00"); // 土曜。その日に予定なし
+    const st = async (id) => {
+      const r = await readLink(c1, id);
+      if (!r.ok) return r.code;
+      const d = r.data;
+      const who = d.eventId === Q ? "Q" : d.eventId === P ? "P" : d.seriesId === R ? `R@${d.occurrenceDate}` : d.eventId || d.seriesId ? "?" : "-";
+      return `${d.mode}:${who}`;
+    };
+    const qRow = async () => (await c1.from("calendar_events").select("starts_at, ends_at").eq("id", Q).single()).data;
+    const name = (c) => (c.plan.key.eventId === Q ? "Q" : c.plan.key.eventId === P ? "P" : c.plan.key.eventId === FAR ? "FAR" : `R@${c.plan.key.occurrenceDate}`);
+
+    check(await st(Y) === "auto:P" && await st(X) === "auto:-", "（準備）PはYと自動でつながり、Xは予定なし", `${await st(Y)} ${await st(X)}`);
+
+    const pc = await planChoicesFor(c1, X, TZ);
+    const names = pc.ok ? pc.data.postpone.map(name) : [];
+    check(pc.ok && pc.data.choices.length === 0 && JSON.stringify(names) === JSON.stringify(["R@2000-04-13", "Q", "R@2000-04-20", "R@2000-04-06", "R@2000-04-27"]),
+      "延期の候補：前後20日のつながっていない予定が近い順（ほかの記録とつながったP・21日以上先は出ない）", JSON.stringify(names));
+
+    // 4/15 18:30〜19:30 に「空いていない時間」B（重なりの知らせを確かめる。2026-12-21）
+    const B = crypto.randomUUID();
+    cal.c1Events.push(B);
+    const bMade = await createPlan(c1, B, form({ kind: "busy", title: `${tag}_B`, date: "2000-04-15", endDate: "2000-04-15", startTime: "18:30", durationMin: 60 }), TZ);
+    check(bMade.ok, "（準備）4/15 18:30〜19:30 に空いていない時間Bを作る", JSON.stringify(bMade));
+
+    // 1回だけの予定Qを延期 → 元に戻す
+    const q0 = await qRow();
+    const d1 = await postponeAndLink(c1, X, keyQ, crypto.randomUUID(), TZ, TODAY);
+    const q1 = await qRow();
+    check(d1.ok && await st(X) === "manual:Q" && q1.starts_at.startsWith("2000-04-15T09:00") && Date.parse(q1.ends_at) - Date.parse(q1.starts_at) === 3600000,
+      "Qを記録の日（4/15）に時刻・長さそのままで動かし、Xと手でつなぐ", JSON.stringify({ d1: d1.ok || d1.code, q1, st: await st(X) }));
+    const hasOnly = (d, t) => d.ok && d.data.conflicts.length === 1 && d.data.conflicts[0].includes(`${tag}_${t}`);
+    check(hasOnly(d1, "B"), "重なりの知らせ：動かした先で重なるBだけが出る（動かしたQ自身は出ない）", JSON.stringify(d1.ok && d1.data.conflicts));
+    const again = await postponeAndLink(c1, X, keyR13, crypto.randomUUID(), TZ, TODAY);
+    check(!again.ok && again.code === "already_linked", "もうつながっている記録は延期できない", JSON.stringify(again));
+    const u1 = await undoPostpone(c1, d1.data.undo);
+    const q2 = await qRow();
+    check(u1.ok && await st(X) === "auto:-" && q2.starts_at === q0.starts_at && q2.ends_at === q0.ends_at, "元に戻す：Qは4/10に戻り、Xは予定なしに戻る", JSON.stringify({ u1, q2 }));
+
+    // 繰り返しの回（4/13）を延期 → その回だけ動く → 元に戻す
+    const d2 = await postponeAndLink(c1, X, keyR13, crypto.randomUUID(), TZ, TODAY);
+    const ex = await c1.from("calendar_events").select("id, starts_at").eq("series_id", R).eq("occurrence_date", "2000-04-13").maybeSingle();
+    if (ex.data?.id) cal.c1Events.push(ex.data.id);
+    const others = await planChoicesFor(c1, Y, TZ);
+    check(d2.ok && await st(X) === "manual:R@2000-04-13" && ex.data?.starts_at?.startsWith("2000-04-15T10:00"),
+      "繰り返しの4/13の回だけを4/15 19:00に動かして、Xとつなぐ", JSON.stringify({ d2: d2.ok || d2.code, ex: ex.data, st: await st(X) }));
+    check(hasOnly(d2, "B"), "繰り返しの回の延期でも、重なるBだけが出る（その回自身・ほかの回は出ない）", JSON.stringify(d2.ok && d2.data.conflicts));
+    const r20 = await c1.rpc("calendar_items", { p_from: "2000-04-19", p_to: "2000-04-21" });
+    check(!r20.error && (r20.data ?? []).some((x) => x.series_id === R && x.occurrence_date === "2000-04-20"), "ほかの回（4/20）はそのまま", r20.error?.message);
+    const u2 = await undoPostpone(c1, d2.data.undo);
+    const ex2 = await c1.from("calendar_events").select("id, starts_at, cancelled").eq("series_id", R).eq("occurrence_date", "2000-04-13").maybeSingle();
+    check(u2.ok && await st(X) === "auto:-" && !ex2.data, "元に戻す：4/13の回は元の日に戻り、Xは予定なしに戻る", JSON.stringify({ u2, ex2: ex2.data }));
+    void others;
+
+    // 範囲外・つながっている予定は延期できない（画面を通らずに送っても）
+    const far = await postponeAndLink(c1, X, { eventId: FAR, seriesId: null, occurrenceDate: null }, crypto.randomUUID(), TZ, TODAY);
+    const pp = await postponeAndLink(c1, X, { eventId: P, seriesId: null, occurrenceDate: null }, crypto.randomUUID(), TZ, TODAY);
+    check(!far.ok && far.code === "postpone_unavailable" && !pp.ok && pp.code === "postpone_unavailable" && await st(Y) === "auto:P" && await st(X) === "auto:-",
+      "21日以上離れた予定・ほかの記録とつながった予定は断られ、何も変わらない", JSON.stringify([far, pp]));
+
+    // アカウント2：アカウント1の予定・記録で延期できない
+    const T = await mk(c2, "2000-04-15T11:00:00+09:00");
+    const z1 = await postponeAndLink(c2, X, keyQ, crypto.randomUUID(), TZ, TODAY);
+    const z2 = await postponeAndLink(c2, T, keyQ, crypto.randomUUID(), TZ, TODAY);
+    const q3 = await qRow();
+    check(!z1.ok && !z2.ok && q3.starts_at === q0.starts_at && await st(X) === "auto:-",
+      "アカウント2：アカウント1の記録も、自分の記録とアカウント1の予定でも延期できない（予定は動かない）", JSON.stringify([z1, z2]));
+    const z3 = await undoPostpone(c2, { link: { sessionId: X, before: { mode: "auto", eventId: null, seriesId: null, occurrenceDate: null }, after: { mode: "auto", eventId: null, seriesId: null, occurrenceDate: null } },
+      move: { type: "event", id: Q, prev: { all_day: false, starts_at: "2000-04-01T09:00:00.000Z", ends_at: "2000-04-01T10:00:00.000Z", start_date: null, end_date: null } } });
+    const q4 = await qRow();
+    check(!z3.ok && q4.starts_at === q0.starts_at, "アカウント2：アカウント1の予定を「元に戻す」で動かせない", JSON.stringify(z3));
   }
 
   console.log("\n[9] アカウント1の記録が無事か");

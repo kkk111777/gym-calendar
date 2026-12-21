@@ -34,6 +34,7 @@ export type SessionRow = {
   location: "gym" | "home";
   exerciseNames: string[];
   setCount: number;
+  linkMode?: "auto" | "manual" | "off"; // 手順2-4：記録のつなぎ方（自分で外した記録を見分ける）
 };
 
 export type ActivityRow = {
@@ -170,7 +171,7 @@ export function buildEntries(rows: CalendarRow[], sessions: SessionRow[], activi
       allDay: false,
       start: s.startedAt,
       end,
-      detail: { heading: style.label, ref: null, memo: null, plan: null, session: s, activity: null, linkMode: null },
+      detail: { heading: style.label, ref: null, memo: null, plan: null, session: s, activity: null, linkMode: s.linkMode ?? null },
     });
   }
 
