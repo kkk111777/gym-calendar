@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { connection } from "next/server";
 import { Suspense } from "react";
+import { loadDayBeforeGuide, type DayBeforeGuide } from "@/lib/calendar/day-before";
+import { formatClock } from "@/lib/records/time";
 import { fetchSettings } from "@/lib/settings/data";
 import { createClient } from "@/lib/supabase/server";
 import { logout } from "./auth/actions";
@@ -55,8 +57,15 @@ async function AccountArea() {
   }
 
   // 初回設定の答えがまだない人には、いちばん上に案内を出す（答えなくても記録はできる）
-  const settings = await fetchSettings(supabase);
+  const [settings, profile] = await Promise.all([
+    fetchSettings(supabase),
+    supabase.from("profiles").select("timezone").maybeSingle(),
+  ]);
   const needSetup = settings.ok && settings.data === null;
+  const timeZone = String(profile.data?.timezone ?? "Asia/Tokyo");
+  // 明日のジム予定と、今日の前日チェック（読めなかったときは、いつものボタンだけ出す）
+  const guide = await loadDayBeforeGuide(supabase, timeZone);
+  const dayBefore = guide.ok && guide.data.plans.length > 0 ? guide.data : null;
 
   return (
     <div className="space-y-4">
@@ -73,6 +82,7 @@ async function AccountArea() {
           </span>
         </Link>
       )}
+      {dayBefore && <DayBeforeCard guide={dayBefore} timeZone={timeZone} />}
       <Link
         href="/record"
         className="flex min-h-14 items-center justify-center rounded-xl bg-emerald-600 px-4 text-lg font-bold text-white hover:bg-emerald-700"
@@ -104,12 +114,14 @@ async function AccountArea() {
       >
         体重・体組成を記録する
       </Link>
-      <Link
-        href="/condition"
-        className="flex min-h-12 items-center justify-center rounded-xl border-2 border-emerald-600 px-4 text-base font-bold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-zinc-800"
-      >
-        体調を記録する（前日チェック）
-      </Link>
+      {!dayBefore && (
+        <Link
+          href="/condition"
+          className="flex min-h-12 items-center justify-center rounded-xl border-2 border-emerald-600 px-4 text-base font-bold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-zinc-800"
+        >
+          体調を記録する（前日チェック）
+        </Link>
+      )}
       <Link
         href="/exercises"
         className="flex min-h-12 items-center justify-center rounded-xl border border-zinc-300 px-4 text-sm font-bold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
@@ -136,5 +148,44 @@ async function AccountArea() {
         </button>
       </form>
     </div>
+  );
+}
+
+// 明日ジムの予定があるときだけ出す案内（手順2-5）。通知はしない
+function DayBeforeCard({ guide, timeZone }: { guide: DayBeforeGuide; timeZone: string }) {
+  return (
+    <section className="rounded-xl border-2 border-blue-500 bg-blue-50 p-4 text-left dark:bg-blue-950">
+      <h2 className="text-base font-bold text-blue-900 dark:text-blue-100">📅 明日はジムの予定です</h2>
+      <ul className="mt-2 space-y-1 text-sm text-blue-900 dark:text-blue-100">
+        {guide.plans.map((p) => (
+          <li key={p.startsAt + p.title}>
+            <span className="font-bold">{formatClock(p.startsAt, timeZone)}</span>
+            {p.endsAt && `〜${formatClock(p.endsAt, timeZone)}`}　{p.title}
+          </li>
+        ))}
+      </ul>
+      <Link
+        href={`/calendar?date=${guide.tomorrow}`}
+        className="mt-2 inline-block text-sm font-bold text-blue-700 underline dark:text-blue-300"
+      >
+        この予定を見る →
+      </Link>
+      {guide.checked ? (
+        <Link
+          href="/condition"
+          className="mt-3 flex min-h-12 flex-col items-center justify-center rounded-xl border-2 border-emerald-600 bg-white px-4 py-2 text-emerald-700 hover:bg-emerald-50 dark:bg-zinc-900 dark:text-emerald-400"
+        >
+          <span className="text-base font-bold">✓ 今日の前日チェックは記録済み</span>
+          <span className="text-xs">押すと直せます</span>
+        </Link>
+      ) : (
+        <Link
+          href="/condition"
+          className="mt-3 flex min-h-12 items-center justify-center rounded-xl bg-blue-600 px-4 text-base font-bold text-white hover:bg-blue-700"
+        >
+          体調を記録する（前日チェック）
+        </Link>
+      )}
+    </section>
   );
 }

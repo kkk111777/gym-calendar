@@ -90,7 +90,7 @@ function targetOf(ref: PlanRef) {
     : { source: "series" as const, seriesId: ref.seriesId, occurrenceDate: ref.occurrenceDate, eventId: ref.eventId };
 }
 
-export function CalendarApp({ timeZone }: { timeZone: string }) {
+export function CalendarApp({ timeZone, initialDate }: { timeZone: string; initialDate?: string }) {
   // どちらの表示で始めるかは、画面の幅とブラウザの記憶で決まる＝ブラウザで開いてから決める
   const [view, setView] = useState<CalendarView | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -459,6 +459,7 @@ export function CalendarApp({ timeZone }: { timeZone: string }) {
           <FullCalendar
             plugins={[dayGridPlugin, timeGridPlugin, luxonPlugin, interactionPlugin]}
             initialView={view}
+            initialDate={initialDate}
             timeZone={timeZone}
             locale={jaLocale}
             headerToolbar={{ left: "prev,next today", center: "title", right: "dayGridMonth,timeGridWeek" }}

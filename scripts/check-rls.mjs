@@ -9,6 +9,7 @@
 // フェーズ2 手順2-1でカレンダー（[16]）、手順2-3で予定の追加・直す・動かす・消す・元に戻す（[17]）の確認を足した。
 // 手順2-4で、予定と記録のつなぎ（つなぐ・変更・外す・自動に戻す・元に戻す・同時操作・日付を変える前の確認）（[18]）を足した。
 // 2026-12-20、ほかの日の予定を記録の日に動かしてつなぐ「延期」（[18-2]）を足した。
+// 2026-12-23、ホームの前日チェックの案内（[19]）を足した。
 //
 // 使い方（gym-calendar フォルダで）：
 //   node --env-file=.env.local --env-file=.env.test.local scripts/check-rls.mjs
@@ -73,6 +74,7 @@ import {
   unlinkSession,
 } from "../src/lib/calendar/link-store.ts";
 import { postponeAndLink, undoPostpone } from "../src/lib/calendar/postpone.ts";
+import { loadDayBeforeGuide } from "../src/lib/calendar/day-before.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -1299,6 +1301,52 @@ async function main() {
       move: { type: "event", id: Q, prev: { all_day: false, starts_at: "2000-04-01T09:00:00.000Z", ends_at: "2000-04-01T10:00:00.000Z", start_date: null, end_date: null } } });
     const q4 = await qRow();
     check(!z3.ok && q4.starts_at === q0.starts_at, "アカウント2：アカウント1の予定を「元に戻す」で動かせない", JSON.stringify(z3));
+  }
+
+  console.log("\n[19] 前日チェックの案内（明日のジム予定・今日の記録済み）");
+  {
+    // 2000年6月を使う。「今」を 2000-06-05（月）の昼に決める → 明日＝2000-06-06（火）
+    const TZ = "Asia/Tokyo";
+    const NOW = new Date("2000-06-05T03:00:00Z");
+    const form = (o) => ({ kind: "gym", title: `${tag}_前日`, memo: "", allDay: false, date: "2000-06-06", startTime: "18:00",
+      durationMin: 60, endDate: "2000-06-06", repeat: false, weekdays: [2], startsOn: "2000-06-06", untilOn: null, ...o });
+    const G = crypto.randomUUID();
+    const B = crypto.randomUUID();
+    const N = crypto.randomUUID();
+    const W = crypto.randomUUID();
+    cal.c1Events.push(G, B, N);
+    cal.c1Series.push(W);
+    const mine = (g) => (g.ok ? g.data.plans.filter((p) => p.title.startsWith(tag)).map((p) => p.title.slice(tag.length + 1)) : null);
+
+    const g0 = await loadDayBeforeGuide(c1, TZ, NOW);
+    check(g0.ok && g0.data.today === "2000-06-05" && g0.data.tomorrow === "2000-06-06" && mine(g0).length === 0,
+      "予定がないとき：明日の予定は0件（今日・明日はその人の時間帯）", JSON.stringify(g0));
+    await createPlan(c1, G, form({ title: `${tag}_夜` }), TZ);
+    await createPlan(c1, B, form({ kind: "busy", title: `${tag}_用事`, startTime: "12:00" }), TZ);
+    await createPlan(c1, N, form({ title: `${tag}_前の晩`, date: "2000-06-05", endDate: "2000-06-06", startTime: "23:30", durationMin: 90 }), TZ);
+    await createPlan(c1, W, form({ title: `${tag}_毎週朝`, repeat: true, weekdays: [2], startTime: "07:00", startsOn: "2000-05-30", untilOn: "2000-06-27" }), TZ);
+    const g1 = await loadDayBeforeGuide(c1, TZ, NOW);
+    check(JSON.stringify(mine(g1)) === JSON.stringify(["毎週朝", "夜"]),
+      "明日のジム予定：毎週の回と1回だけの予定が始まる順に出る（空いていない時間・前の日に始まる予定は出ない）", JSON.stringify(mine(g1)));
+    check(g1.ok && g1.data.checked === false, "今日の前日チェックがまだ → 記録済みではない");
+
+    const del = await deletePlan(c1, { source: "series", seriesId: W, occurrenceDate: "2000-06-06", eventId: null }, "this", crypto.randomUUID());
+    const ex = await c1.from("calendar_events").select("id").eq("series_id", W).eq("occurrence_date", "2000-06-06").maybeSingle();
+    if (ex.data?.id) cal.c1Events.push(ex.data.id);
+    const g2 = await loadDayBeforeGuide(c1, TZ, NOW);
+    check(del.ok && JSON.stringify(mine(g2)) === JSON.stringify(["夜"]), "「この予定のみ」で消した毎週の回は数えない", JSON.stringify({ del, m: mine(g2) }));
+
+    const yesterdayLog = await saveConditionLog(c1, { kind: "day_before", logDate: "2000-06-04" }, { sleepHours: 7, fatigue: 2, soreness: 1 }, false);
+    if (yesterdayLog.ok) condIds.c1.push(yesterdayLog.data.id);
+    const g3 = await loadDayBeforeGuide(c1, TZ, NOW);
+    check(yesterdayLog.ok && g3.ok && g3.data.checked === false, "昨日の日付の前日チェックは「今日の記録済み」にならない", JSON.stringify(yesterdayLog));
+    const todayLog = await saveConditionLog(c1, { kind: "day_before", logDate: "2000-06-05" }, { sleepHours: 7, fatigue: 2, soreness: 1 }, false);
+    if (todayLog.ok) condIds.c1.push(todayLog.data.id);
+    const g4 = await loadDayBeforeGuide(c1, TZ, NOW);
+    check(todayLog.ok && g4.ok && g4.data.checked === true, "今日の日付の前日チェックがある → 記録済み", JSON.stringify(todayLog));
+
+    const o = await loadDayBeforeGuide(c2, TZ, NOW);
+    check(o.ok && mine(o).length === 0 && o.data.checked === false, "アカウント2には、アカウント1の予定も前日チェックも出ない", JSON.stringify(o));
   }
 
   console.log("\n[9] アカウント1の記録が無事か");

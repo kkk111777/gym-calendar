@@ -12,7 +12,7 @@ export type Result<T> = { ok: true; data: T } | { ok: false; code: string };
 
 const SESSION_COLUMNS = "id, started_at, ended_at, location, calendar_link_mode, workout_sets(exercise_id, created_at, exercises(name))";
 
-function toRow(r: Record<string, unknown>): CalendarRow {
+export function toRow(r: Record<string, unknown>): CalendarRow {
   return {
     source: r.source as CalendarRow["source"],
     eventId: (r.event_id as string | null) ?? null,
