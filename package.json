@@ -15,7 +15,9 @@
     "test:calendar": "node --no-warnings tests/calendar.test.mjs",
     "test:calendar-edit": "node --no-warnings tests/calendar-edit.test.mjs",
     "test:calendar-link": "node --no-warnings tests/calendar-link.test.mjs",
-    "test:day-before": "node --no-warnings tests/day-before.test.mjs"
+    "test:day-before": "node --no-warnings tests/day-before.test.mjs",
+    "test:engine": "node --no-warnings tests/engine.test.mjs",
+    "test:engine-compare": "node --no-warnings --env-file-if-exists=.env.test.local tests/engine-compare.mjs"
   },
   "dependencies": {
     "@fullcalendar/core": "6.1.22",
