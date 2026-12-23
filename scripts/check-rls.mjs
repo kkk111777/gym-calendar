@@ -11,6 +11,7 @@
 // 2026-12-20、ほかの日の予定を記録の日に動かしてつなぐ「延期」（[18-2]）を足した。
 // 2026-12-23、ホームの前日チェックの案内（[19]）を足した。
 // フェーズ3 手順3-2で、提案の計算に使う記録の読み込み（[20]）を足した。
+// 手順3-3で、候補の日時に使う予定の読み込み（[21]）を足した。
 //
 // 使い方（gym-calendar フォルダで）：
 //   node --env-file=.env.local --env-file=.env.test.local scripts/check-rls.mjs
@@ -76,7 +77,9 @@ import {
 } from "../src/lib/calendar/link-store.ts";
 import { postponeAndLink, undoPostpone } from "../src/lib/calendar/postpone.ts";
 import { loadDayBeforeGuide } from "../src/lib/calendar/day-before.ts";
-import { loadMenuInput, loadMenuSource } from "../src/lib/menu/load.ts";
+import { loadMenuInput, loadMenuProposal, loadMenuSource, loadSchedule } from "../src/lib/menu/load.ts";
+import { buildMenuProposal } from "../src/lib/menu/candidates.ts";
+import { toMenuInput } from "../src/lib/menu/convert.ts";
 import { buildProposal } from "../src/lib/engine/index.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -1383,6 +1386,68 @@ async function main() {
       check(!p.empty && p.items.length > 0, "読み込んだ記録から提案を計算できる");
     }
     check(!none.ok || (none.data.sessions.length === 0 && none.data.conditions.length === 0), "未ログイン：記録は読めない");
+  }
+
+  console.log("\n[21] 候補の日時：本物の予定・繰り返しから探す（フェーズ3 手順3-3）");
+  {
+    // 2000年8月を使う。「今」は 2000-08-07（月）12:00。最後の筋トレは 08-01（回復の目安は過ぎている）
+    const TZ = "Asia/Tokyo";
+    const NOW = new Date("2000-08-07T03:00:00Z");
+    const ids = { BUSY: crypto.randomUUID(), GYM: crypto.randomUUID(), DAY: crypto.randomUUID() };
+    cal.c1Series.push(ids.BUSY, ids.GYM);
+    cal.c1Events.push(ids.DAY);
+    const form = (o) => ({ kind: "busy", title: `${tag}_候補`, memo: "", allDay: false, date: "2000-08-07", startTime: "18:00", durationMin: 240,
+      endDate: "2000-08-07", repeat: false, weekdays: [1], startsOn: "2000-08-07", untilOn: null, ...o });
+    const base = toMenuInput({ timeZone: TZ, goal: "hypertrophy", sessionMinutes: 60, conditions: [], weights: [], activities: [],
+      exercises: [{ id: COMMON_BENCH, name: "ベンチプレス", equipment: "barbell", isOwn: false, recordType: "weight_reps", step: 2.5, push: 1, pull: 0, legsFront: 0, posterior: 0 }],
+      sessions: [{ id: "s", endedAt: "2000-08-01T10:00:00Z", sets: [{ id: "x", session_id: "s", exercise_id: COMMON_BENCH, set_number: 1, record_type: "weight_reps",
+        weight_kg: 60, reps: 10, duration_sec: null, rir: 2, is_unusual: false, created_at: "2000-08-01T09:00:00Z" }] }] });
+    const slots = async (client) => {
+      const s = await loadSchedule(client, TZ, NOW);
+      if (!s.ok) return s.code;
+      // 2000年より後の本物の記録は、この確認には関係ないので外す
+      const p = buildMenuProposal(base, { rows: s.data.rows.filter((r) => r.title.startsWith(tag)), workoutStarts: s.data.workoutStarts.filter((w) => w < "2000-10") }, NOW);
+      return p.candidates.map((c) => new Date(+c.start + 9 * 3600000).toISOString().slice(5, 16).replace("T", " ")).join(",");
+    };
+    const eq = async (client, want, label) => {
+      const got = await slots(client);
+      check(got === want, label, got);
+    };
+    await eq(c1, "08-07 18:00,08-08 18:00,08-09 18:00", "予定がなければ、今日から3日");
+    // 毎週 月・火・水 18:00〜22:00 は空いていない ／ 毎週 木 はジム
+    const mk = [
+      await createPlan(c1, ids.BUSY, form({ repeat: true, weekdays: [1, 2, 3] }), TZ),
+      await createPlan(c1, ids.GYM, form({ kind: "gym", repeat: true, weekdays: [4], startTime: "07:00", durationMin: 60, startsOn: "2000-08-10" }), TZ),
+    ];
+    check(mk.every((x) => x.ok), "毎週の予定を作れた", JSON.stringify(mk));
+    await eq(c1, "08-11 18:00,08-12 09:00,08-13 09:00", "毎週の空いていない時間と、毎週のジムの日を避ける");
+    const occ = (seriesId, occurrenceDate) => ({ source: "series", seriesId, occurrenceDate, eventId: null });
+    const track = async () => {
+      const ex = await c1.from("calendar_events").select("id").in("series_id", [ids.BUSY, ids.GYM]);
+      for (const e of ex.data ?? []) if (!cal.c1Events.includes(e.id)) cal.c1Events.push(e.id);
+    };
+    const d1 = await deletePlan(c1, occ(ids.BUSY, "2000-08-08"), "this", crypto.randomUUID());
+    await track();
+    check(d1.ok, "毎週の予定の1回だけを消せた", JSON.stringify(d1));
+    await eq(c1, "08-08 18:00,08-11 18:00,08-12 09:00", "1回だけ消した日は、候補に戻る");
+    const m1 = await c1.from("calendar_events").insert({ series_id: ids.GYM, occurrence_date: "2000-08-10", kind: "gym", title: `${tag}_候補`, all_day: false,
+      starts_at: "2000-08-11T09:00:00Z", ends_at: "2000-08-11T10:00:00Z" });
+    await track();
+    check(!m1.error, "毎週のジムの1回だけを、木曜から金曜へ動かした", m1.error?.message);
+    await eq(c1, "08-08 18:00,08-10 18:00,08-12 09:00", "1回だけ動かしたジムは、動かした先の日を避け、元の日は候補に戻る");
+    const w1 = await createPlan(c1, ids.DAY, form({ allDay: true, date: "2000-08-12", endDate: "2000-08-13" }), TZ);
+    check(w1.ok, "終日の予定を作れた", JSON.stringify(w1));
+    await eq(c1, "08-08 18:00,08-10 18:00,08-18 18:00", "2日続く終日の予定の日と、次の週の毎週の予定を避ける");
+    const S = crypto.randomUUID();
+    pastSessions.push(S);
+    const sv = await savePastSet(c1, { setId: crypto.randomUUID(), sessionId: S, startedAt: "2000-08-07T22:30:00Z", endedAt: "2000-08-07T23:00:00Z",
+      location: "gym", exerciseId: COMMON_BENCH, weightKg: 40, reps: 10, rir: null, isUnusual: false });
+    check(sv.ok, "筋トレ記録を作れた", JSON.stringify(sv));
+    await eq(c1, "08-10 18:00,08-18 18:00,08-19 09:00", "筋トレ記録がある日（日本の朝）を避ける");
+    await eq(c2, "08-07 18:00,08-08 18:00,08-09 18:00", "アカウント2の候補は、アカウント1の予定と記録に影響されない");
+    check(!(await loadSchedule(anon, TZ, NOW)).ok, "未ログイン：予定は読めない");
+    const real = await loadMenuProposal(c1);
+    check(real.ok && (real.data.empty || real.data.candidates.every((c) => c.start >= new Date(Date.now() - 60000))), "本物の記録と予定から、最後まで計算できる", real.ok ? "" : real.code);
   }
 
   console.log("\n[9] アカウント1の記録が無事か");

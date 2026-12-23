@@ -4,6 +4,7 @@
 import { DAY_NAMES } from "./config.ts";
 import { addDays, dayOfWeek, startOfDay } from "./model.ts";
 import type { Settings } from "./settings.ts";
+import { fromLocalInputs, toLocalInputs } from "../records/time.ts";
 
 // events: [{start(ms), end(ms), allDay, mine（このアプリの予定）, declined（不参加）}]
 export type CalendarEvent = { start: number; end: number; allDay: boolean; mine: boolean; declined: boolean };
@@ -35,8 +36,8 @@ export function findCandidates(earliest: Date, events: CalendarEvent[], cfg: Set
 
     const win = parseWindow(dow === 0 || dow === 6 ? cfg.weekendWindow : cfg.weekdayWindow);
     if (!win) continue;
-    const hi = day.getTime() + win.end * 60000;
-    let t = ceilTo15(Math.max(day.getTime() + win.start * 60000, start.getTime()));
+    const hi = clockAt(day, win.end, timeZone);
+    let t = ceilTo15(Math.max(clockAt(day, win.start, timeZone), start.getTime()));
     const busy = evs
       .filter((e) => !e.allDay)
       .map((e) => [e.start - buf, e.end + buf])
@@ -50,6 +51,15 @@ export function findCandidates(earliest: Date, events: CalendarEvent[], cfg: Set
     if (t + dur <= hi) out.push({ start: new Date(t), end: new Date(t + dur) });
   }
   return out;
+}
+
+/** その日の0時から minutes 分の時刻。時間帯が分かるときは時計の時刻で数える（夏時間が切りかわる日もずれない。手順3-3） */
+function clockAt(day: Date, minutes: number, timeZone?: string): number {
+  if (!timeZone) return day.getTime() + minutes * 60000;
+  const base = minutes >= 1440 ? addDays(day, 1, timeZone) : day;
+  const m = minutes % 1440;
+  const clock = String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
+  return Date.parse(fromLocalInputs(toLocalInputs(base.toISOString(), timeZone).date, clock, timeZone) as string);
 }
 
 /** "18:00-22:00" → {start: 1080, end: 1320}（分） */

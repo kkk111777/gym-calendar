@@ -18,7 +18,8 @@
     "test:day-before": "node --no-warnings tests/day-before.test.mjs",
     "test:engine": "node --no-warnings tests/engine.test.mjs",
     "test:engine-compare": "node --no-warnings --env-file-if-exists=.env.test.local tests/engine-compare.mjs",
-    "test:menu-input": "node --no-warnings tests/menu-input.test.mjs"
+    "test:menu-input": "node --no-warnings tests/menu-input.test.mjs",
+    "test:menu-candidates": "node --no-warnings tests/menu-candidates.test.mjs"
   },
   "dependencies": {
     "@fullcalendar/core": "6.1.22",

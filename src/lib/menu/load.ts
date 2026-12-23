@@ -2,12 +2,16 @@
 //   * 誰の記録かは渡さない。DB がログイン中の人の分だけを返す（RLS）
 //   * 1つでも読めなければ失敗にする（足りない記録で間違った提案をしないため）
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { toRow } from "../calendar/data.ts";
 import { addDays } from "../calendar/entries.ts";
 import { toLog } from "../condition/data.ts";
 import { PREFERENCE_COLUMNS, EXERCISE_COLUMNS, toExerciseItems } from "../exercises/items.ts";
-import { toLocalInputs } from "../records/time.ts";
+import type { EmptyProposal } from "../engine/proposal.ts";
+import { fromLocalInputs, toLocalInputs } from "../records/time.ts";
 import { SET_COLUMNS, toSet } from "../records/workout.ts";
-import type { Goal } from "../settings/types.ts";
+import type { Goal, SessionMinutes } from "../settings/types.ts";
+import { DEFAULT_AVAILABILITY, type Availability } from "./availability.ts";
+import { buildMenuProposal, type MenuProposal, type Schedule } from "./candidates.ts";
 import { toMenuInput, type MenuInput, type MenuSource } from "./convert.ts";
 
 type Row = Record<string, unknown>;
@@ -44,7 +48,7 @@ export async function loadMenuSource(client: SupabaseClient, now = new Date()): 
     const since = addDays(toLocalInputs(now.toISOString(), timeZone).date, -RECENT_DAYS);
 
     const [settings, exercises, prefs, sessions, conditions, weights, activities] = await Promise.all([
-      client.from("user_settings").select("goal").maybeSingle(),
+      client.from("user_settings").select("goal, session_minutes").maybeSingle(),
       readAll((a, b) => client.from("exercises").select(`${EXERCISE_COLUMNS}, push, pull, legs_front, posterior`).order("id").range(a, b)),
       readAll((a, b) =>
         client.from("exercise_preferences").select(`id:exercise_id, ${PREFERENCE_COLUMNS}`).order("exercise_id").range(a, b),
@@ -77,6 +81,7 @@ export async function loadMenuSource(client: SupabaseClient, now = new Date()): 
       data: {
         timeZone,
         goal: (settings.data?.goal as Goal | undefined) ?? null,
+        sessionMinutes: (settings.data?.session_minutes as SessionMinutes | undefined) ?? null,
         exercises: toExerciseItems(exercises, prefs).map((e) => {
           const g = groups.get(e.id) as Row;
           return {
@@ -110,4 +115,42 @@ export async function loadMenuSource(client: SupabaseClient, now = new Date()): 
 export async function loadMenuInput(client: SupabaseClient, now = new Date()): Promise<{ ok: true; data: MenuInput } | { ok: false; code: string }> {
   const src = await loadMenuSource(client, now);
   return src.ok ? { ok: true, data: toMenuInput(src.data) } : src;
+}
+
+// 予定を読む日数。回復の目安は最長96時間（4日）先、そこから28日先まで探す。前後に少し余裕を持たせる
+const SCHEDULE_DAYS = 35;
+
+/** 今日の前の日から先の予定（繰り返しの個別の変更・削除は DB の calendar_items が反映する）と、今日から先の筋トレ記録 */
+export async function loadSchedule(
+  client: SupabaseClient,
+  timeZone: string,
+  now = new Date(),
+): Promise<{ ok: true; data: Schedule } | { ok: false; code: string }> {
+  const today = toLocalInputs(now.toISOString(), timeZone).date;
+  try {
+    const [items, workouts] = await Promise.all([
+      client.rpc("calendar_items", { p_from: addDays(today, -1), p_to: addDays(today, SCHEDULE_DAYS) }).limit(1000),
+      readAll((a, b) =>
+        client.from("workout_sessions").select("id, started_at").gte("started_at", fromLocalInputs(today, "00:00", timeZone)).order("id").range(a, b),
+      ),
+    ]);
+    // 1000件ちょうどなら、読めていない予定があるかもしれない（重なる候補を出さないため、失敗にする）
+    if (items.error || (items.data ?? []).length >= 1000) return { ok: false, code: "load_failed" };
+    return { ok: true, data: { rows: ((items.data ?? []) as Row[]).map(toRow), workoutStarts: workouts.map((w) => String(w.started_at)) } };
+  } catch {
+    return { ok: false, code: "load_failed" };
+  }
+}
+
+/** 次のジムの候補日時と、候補ごとのメニュー */
+export async function loadMenuProposal(
+  client: SupabaseClient,
+  now = new Date(),
+  availability: Availability = DEFAULT_AVAILABILITY,
+): Promise<{ ok: true; data: MenuProposal | EmptyProposal } | { ok: false; code: string }> {
+  const input = await loadMenuInput(client, now);
+  if (!input.ok) return input;
+  const schedule = await loadSchedule(client, input.data.data.timeZone, now);
+  if (!schedule.ok) return schedule;
+  return { ok: true, data: buildMenuProposal(input.data, schedule.data, now, availability) };
 }

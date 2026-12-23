@@ -20,7 +20,7 @@ import { RECORD_TYPE_LABEL } from "../exercises/catalog.ts";
 import { EQUIPMENT_LABEL } from "../records/labels.ts";
 import { fromLocalInputs, toLocalInputs } from "../records/time.ts";
 import type { Equipment, WorkoutSet } from "../records/workout.ts";
-import type { Goal } from "../settings/types.ts";
+import type { Goal, SessionMinutes } from "../settings/types.ts";
 
 export type MenuExercise = {
   id: string;
@@ -47,6 +47,7 @@ export type MenuCondition = {
 export type MenuSource = {
   timeZone: string;
   goal: Goal | null; // 初回設定がまだなら null
+  sessionMinutes?: SessionMinutes | null; // 1回の時間。まだなら v1.8 と同じ90分
   exercises: MenuExercise[];
   sessions: MenuSession[];
   conditions: MenuCondition[];
@@ -184,6 +185,7 @@ export function toMenuInput(src: MenuSource): MenuInput {
   const { sessions, conds } = buildSessions(setRows, condRows, catalog);
   const cfg = defaultSettings();
   if (src.goal) cfg.goal = GOAL_FOR_ENGINE[src.goal];
+  if (src.sessionMinutes) cfg.durationMin = src.sessionMinutes;
   return {
     data: { sessions, conds, catalog, cfg, timeZone: tz },
     extra: {
