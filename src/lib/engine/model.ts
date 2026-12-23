@@ -1,10 +1,12 @@
 // 記録の行を、計算で使う形（1回のジム＝セッション）にまとめる。v1.8 の gas/Model.gs を移したもの（フェーズ3 手順3-1、計算は変えていない）。
 // 行の形（日本語の列名）も v1.8 のまま。v2.0 のデータベースからこの形に変えるのは手順3-2。
+import { fromLocalInputs, toLocalInputs } from "../records/time.ts";
 import { GROUPS, GROUP_SIDE, type Group } from "./config.ts";
 
 export type Row = Record<string, unknown>;
 export type GroupWeights = Record<Group, number>;
-export type ExerciseDef = { name: string; weights: GroupWeights; bw: boolean; step: number | null };
+// propose: false は、回復の計算には数えるが提案には出さない種目（v2.0 の時間・補助重量の記録。手順3-2。v1.8 にはない）
+export type ExerciseDef = { name: string; weights: GroupWeights; bw: boolean; step: number | null; propose?: boolean };
 export type Catalog = Record<string, ExerciseDef>;
 export type SetRecord = { weight: number; reps: number };
 export type ExerciseRecord = { name: string; sets: SetRecord[]; rir: number | null; unusual: boolean; e1rm: number | null };
@@ -177,14 +179,27 @@ export function median(list: number[]): number | null {
   return n % 2 ? a[(n - 1) / 2] : (a[n / 2 - 1] + a[n / 2]) / 2;
 }
 
-export function startOfDay(d: Date): Date {
+// 日付の計算。timeZone を渡すとその人の時間帯で数える（手順3-2。Vercel は世界標準時で動くため）。
+// 渡さなければ、v1.8 と同じく動かしている機械の時間帯で数える。
+export function startOfDay(d: Date, timeZone?: string): Date {
+  if (timeZone) return new Date(fromLocalInputs(toLocalInputs(d.toISOString(), timeZone).date, "00:00", timeZone) as string);
   const x = new Date(d.getTime());
   x.setHours(0, 0, 0, 0);
   return x;
 }
 
-export function addDays(d: Date, n: number): Date {
+export function addDays(d: Date, n: number, timeZone?: string): Date {
+  if (timeZone) {
+    const p = toLocalInputs(d.toISOString(), timeZone);
+    const date = new Date(Date.parse(p.date + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+    return new Date(Date.parse(fromLocalInputs(date, p.time, timeZone) as string) + (d.getTime() % 60000));
+  }
   const x = new Date(d.getTime());
   x.setDate(x.getDate() + n);
   return x;
+}
+
+/** 曜日（0＝日 … 6＝土） */
+export function dayOfWeek(d: Date, timeZone?: string): number {
+  return timeZone ? new Date(toLocalInputs(d.toISOString(), timeZone).date + "T00:00:00Z").getUTCDay() : d.getDay();
 }

@@ -3,13 +3,13 @@ import { assessReadiness, buildPlan, partialWindow, restEffect, type BaseContext
 import { findCandidates, type CalendarEvent } from "./calendar-logic.ts";
 import { GOAL_SCREEN, GROUPS, GROUP_LABEL, GROUP_SIDE, HOUR, goalParams, mark, menuFor, settingMark, type Group } from "./config.ts";
 import { weeklySets } from "./evaluate.ts";
-import { addDays, exerciseSide, mainGroups, sessionSide, startOfDay, type Catalog, type Cond, type Quote, type Session } from "./model.ts";
+import { addDays, exerciseSide, mainGroups, sessionSide, startOfDay, type Catalog, type Cond, type ExerciseDef, type Quote, type Session } from "./model.ts";
 import { replay, stageOf, type Replay } from "./personalize.ts";
 import { weightText, type Item } from "./progression.ts";
 import { round1, type GroupRecovery } from "./recovery.ts";
 import type { Settings } from "./settings.ts";
 
-export type ProposalData = { sessions: Session[]; conds: Cond[]; catalog: Catalog; cfg: Settings; quotes?: Quote[] };
+export type ProposalData = { sessions: Session[]; conds: Cond[]; catalog: Catalog; cfg: Settings; quotes?: Quote[]; timeZone?: string };
 export type Candidate = { start: Date; end: Date; kind: "full" | "partial"; blocked: Group[]; plan?: Plan };
 export type RecoveryView = {
   group: Group;
@@ -64,7 +64,8 @@ export type MenuChoice = {
 export function buildProposal(data: ProposalData, now: Date, events: CalendarEvent[] | null, chosenStart?: Date | null): Proposal | EmptyProposal {
   const cfg = data.cfg,
     catalog = data.catalog,
-    sessions = data.sessions;
+    sessions = data.sessions,
+    tz = data.timeZone;
   const goalP = goalParams(cfg);
   const rp = replay(sessions, cfg, catalog, goalP);
   if (!sessions.length) {
@@ -98,7 +99,7 @@ export function buildProposal(data: ProposalData, now: Date, events: CalendarEve
   const notes: string[] = [];
   let floor = now;
   if (check && ((check.fatigue !== null && check.fatigue >= cfg.fatigueThreshold) || ctx.ready.level === 3)) {
-    const next = addDays(startOfDay(check.time), 1);
+    const next = addDays(startOfDay(check.time, tz), 1, tz);
     if (next > earliest) earliest = next;
     if (next > floor) floor = next;
     notes.push(
@@ -110,13 +111,13 @@ export function buildProposal(data: ProposalData, now: Date, events: CalendarEve
 
   // 候補（6.2）。一部の筋群だけ回復が遅いときは、その筋群を休ませる早めの部分メニューも出す（v1.5）
   const candidates: Candidate[] = events
-    ? findCandidates(earliest, events, cfg, now).map((c) => ({ start: c.start, end: c.end, kind: "full" as const, blocked: [] as Group[] }))
+    ? findCandidates(earliest, events, cfg, now, tz).map((c) => ({ start: c.start, end: c.end, kind: "full" as const, blocked: [] as Group[] }))
     : [];
   const pw = !side && cfg.partialMenu !== "いいえ" ? partialWindow(recList, cfg) : null;
   if (pw && events) {
-    const one = findCandidates(new Date(Math.max(pw.start.getTime(), floor.getTime())), events, Object.assign({}, cfg, { candidateCount: 1 }), now)[0];
+    const one = findCandidates(new Date(Math.max(pw.start.getTime(), floor.getTime())), events, Object.assign({}, cfg, { candidateCount: 1 }), now, tz)[0];
     // 全身の候補より前の日のときだけ（同じ日なら全身でよい）
-    if (one && one.start < earliest && (!candidates.length || startOfDay(one.start) < startOfDay(candidates[0].start))) {
+    if (one && one.start < earliest && (!candidates.length || startOfDay(one.start, tz) < startOfDay(candidates[0].start, tz))) {
       candidates.unshift({ start: one.start, end: one.end, kind: "partial", blocked: pw.slow });
     }
   }
@@ -194,13 +195,18 @@ export function buildProposal(data: ProposalData, now: Date, events: CalendarEve
  */
 export function menuNames(cfg: Settings, catalog: Catalog, side: string | null, last: Session | null): string[] {
   let names = menuList(cfg, catalog, side, "A");
-  if (!names.length && last) names = last.exercises.map((e) => e.name).filter((n) => catalog[n]);
+  if (!names.length && last) names = last.exercises.map((e) => e.name).filter((n) => canPropose(catalog[n]));
   return names;
+}
+
+/** 提案に出してよい種目か（一覧にあり、propose: false の印がない） */
+export function canPropose(def: ExerciseDef | undefined): boolean {
+  return !!def && def.propose !== false;
 }
 
 /** メニュー A／B のうち、種目の一覧にあり、上下交互なら side に合う種目 */
 export function menuList(cfg: Settings, catalog: Catalog, side: string | null, letter: string): string[] {
-  return menuFor(cfg, cfg.goal, letter).filter((n) => catalog[n] && (!side || exerciseSide(catalog[n]) === side));
+  return menuFor(cfg, cfg.goal, letter).filter((n) => canPropose(catalog[n]) && (!side || exerciseSide(catalog[n]) === side));
 }
 
 /** 部位ごとの1週間のセット数の目安。筋肥大は weeklySetsTarget【指針】[23]、ほかは「週の回数×セット数の下限」【指針】[20] */

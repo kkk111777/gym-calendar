@@ -10,6 +10,7 @@
 // 手順2-4で、予定と記録のつなぎ（つなぐ・変更・外す・自動に戻す・元に戻す・同時操作・日付を変える前の確認）（[18]）を足した。
 // 2026-12-20、ほかの日の予定を記録の日に動かしてつなぐ「延期」（[18-2]）を足した。
 // 2026-12-23、ホームの前日チェックの案内（[19]）を足した。
+// フェーズ3 手順3-2で、提案の計算に使う記録の読み込み（[20]）を足した。
 //
 // 使い方（gym-calendar フォルダで）：
 //   node --env-file=.env.local --env-file=.env.test.local scripts/check-rls.mjs
@@ -75,6 +76,8 @@ import {
 } from "../src/lib/calendar/link-store.ts";
 import { postponeAndLink, undoPostpone } from "../src/lib/calendar/postpone.ts";
 import { loadDayBeforeGuide } from "../src/lib/calendar/day-before.ts";
+import { loadMenuInput, loadMenuSource } from "../src/lib/menu/load.ts";
+import { buildProposal } from "../src/lib/engine/index.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -1347,6 +1350,39 @@ async function main() {
 
     const o = await loadDayBeforeGuide(c2, TZ, NOW);
     check(o.ok && mine(o).length === 0 && o.data.checked === false, "アカウント2には、アカウント1の予定も前日チェックも出ない", JSON.stringify(o));
+  }
+
+  console.log("\n[20] 提案の計算に使う記録の読み込み（フェーズ3 手順3-2）");
+  {
+    const S = crypto.randomUUID();
+    pastSessions.push(S);
+    const put = (exerciseId, v) => savePastSet(c1, { setId: crypto.randomUUID(), sessionId: S, startedAt: "2000-07-03T09:00:00Z",
+      endedAt: "2000-07-03T10:00:00Z", location: "gym", exerciseId, isUnusual: false, rir: null, weightKg: null, reps: null, ...v });
+    const saved = [
+      await put(COMMON_BENCH, { weightKg: 60, reps: 10 }),
+      await put(COMMON_BENCH, { weightKg: 60, reps: 9, rir: 1 }),
+      await put("00000000-0000-4000-8000-000000000045", { recordType: "assisted_reps", weightKg: 30, reps: 10, rir: 2 }),
+      await put("00000000-0000-4000-8000-000000000057", { recordType: "time_only", durationSec: 45 }),
+    ];
+    check(saved.every((x) => x.ok), "テスト用の回を作れた", JSON.stringify(saved.filter((x) => !x.ok)));
+
+    const [one, src1, two, none] = await Promise.all([loadMenuInput(c1), loadMenuSource(c1), loadMenuInput(c2), loadMenuSource(anon)]);
+    check(one.ok && src1.ok && two.ok, "2つのアカウントとも読み込める");
+    if (one.ok && src1.ok && two.ok) {
+      const s = one.data.data.sessions.find((x) => x.id === S);
+      const bench = s?.exercises.find((e) => e.name === one.data.keyOf.get(COMMON_BENCH));
+      check(s?.time.toISOString() === "2000-07-03T10:00:00.000Z" && s.exercises.length === 3, "回の時刻と3つの種目が読める", JSON.stringify(s));
+      check(bench?.sets.length === 2 && bench.sets[0].weight === 60 && bench.rir === 1 && bench.e1rm === 80, "重さ・回数・あと何回・推定1RMが正しい", JSON.stringify(bench));
+      check(one.data.data.catalog["アシスト懸垂"]?.propose === false && one.data.data.catalog["プランク"]?.propose === false, "補助重量・時間の種目は提案しない印が付く");
+      check(src1.data.exercises.filter((e) => !e.isOwn).length === 57, "共通の57種目が全部読める");
+      const count = await c1.from("workout_sessions").select("id", { count: "exact", head: true }).not("ended_at", "is", null);
+      check(count.count === src1.data.sessions.length, "終えた回がもれなく読める", `${count.count} / ${src1.data.sessions.length}`);
+      check(src1.data.sessions.every((x) => x.endedAt), "終えていない回は入らない");
+      check(!two.data.data.sessions.some((x) => x.id === S) && !two.data.idOf.has(tag), "アカウント2には、アカウント1の回も自分の種目も出ない");
+      const p = buildProposal(one.data.data, new Date(), []);
+      check(!p.empty && p.items.length > 0, "読み込んだ記録から提案を計算できる");
+    }
+    check(!none.ok || (none.data.sessions.length === 0 && none.data.conditions.length === 0), "未ログイン：記録は読めない");
   }
 
   console.log("\n[9] アカウント1の記録が無事か");

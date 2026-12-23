@@ -20,7 +20,7 @@ import {
 } from "./model.ts";
 import type { Replay } from "./personalize.ts";
 import { firstTimeExercise, proposeExercise, rirText, roundToStep, type HistoryEntry, type Item } from "./progression.ts";
-import { chooseMenu, type MenuChoice } from "./proposal.ts";
+import { canPropose, chooseMenu, type MenuChoice } from "./proposal.ts";
 import { round1, type GroupRecovery } from "./recovery.ts";
 import type { Settings } from "./settings.ts";
 
@@ -245,7 +245,7 @@ export function buildPlan(ctx: PlanContext, T: Date, blocked: Group[]): Plan {
       if (pool.indexOf(n) < 0) pool.push(n);
     });
     pool.forEach((n) => {
-      if (names.length >= cfg.minExercises || !catalog[n] || names.indexOf(n) >= 0) return;
+      if (names.length >= cfg.minExercises || !canPropose(catalog[n]) || names.indexOf(n) >= 0) return;
       if (removed.some((r) => r.name === n)) return;
       if (ctx.side && exerciseSide(catalog[n]) !== ctx.side) return;
       if (mainsHit(n, blockedG).length) return;

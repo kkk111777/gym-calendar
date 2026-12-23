@@ -2,14 +2,14 @@
 // カレンダーには触らない計算だけ。
 // 空いていない時間（v2.0）・1回の時間 45／60／90分・既存のジム予定に合わせるのは手順3-3（新しい仕様として別に作る）。
 import { DAY_NAMES } from "./config.ts";
-import { addDays, startOfDay } from "./model.ts";
+import { addDays, dayOfWeek, startOfDay } from "./model.ts";
 import type { Settings } from "./settings.ts";
 
 // events: [{start(ms), end(ms), allDay, mine（このアプリの予定）, declined（不参加）}]
 export type CalendarEvent = { start: number; end: number; allDay: boolean; mine: boolean; declined: boolean };
 export type Slot = { start: Date; end: Date };
 
-export function findCandidates(earliest: Date, events: CalendarEvent[], cfg: Settings, now: Date): Slot[] {
+export function findCandidates(earliest: Date, events: CalendarEvent[], cfg: Settings, now: Date, timeZone?: string): Slot[] {
   const allowed: Record<number, boolean> = {};
   String(cfg.days)
     .split(/[,、\s]+/)
@@ -23,12 +23,12 @@ export function findCandidates(earliest: Date, events: CalendarEvent[], cfg: Set
   const start = new Date(Math.max(earliest.getTime(), now.getTime()));
   const others = events.filter((e) => !e.mine && !e.declined);
   const out: Slot[] = [];
-  let day = startOfDay(start);
+  let day = startOfDay(start, timeZone);
 
-  for (let i = 0; i < cfg.searchDays && out.length < cfg.candidateCount; i++, day = addDays(day, 1)) {
-    const dow = day.getDay();
+  for (let i = 0; i < cfg.searchDays && out.length < cfg.candidateCount; i++, day = addDays(day, 1, timeZone)) {
+    const dow = dayOfWeek(day, timeZone);
     if (!allowed[dow]) continue;
-    const dayEnd = addDays(day, 1).getTime();
+    const dayEnd = addDays(day, 1, timeZone).getTime();
     const dayStart = day.getTime();
     const evs = others.filter((e) => e.start < dayEnd && e.end > dayStart);
     if (avoidAllDay && evs.some((e) => e.allDay)) continue;
