@@ -1447,7 +1447,7 @@ async function main() {
     await eq(c2, "08-07 18:00,08-08 18:00,08-09 18:00", "アカウント2の候補は、アカウント1の予定と記録に影響されない");
     check(!(await loadSchedule(anon, TZ, NOW)).ok, "未ログイン：予定は読めない");
     const real = await loadMenuProposal(c1);
-    check(real.ok && (real.data.empty || real.data.candidates.every((c) => c.start >= new Date(Date.now() - 60000))), "本物の記録と予定から、最後まで計算できる", real.ok ? "" : real.code);
+    check(real.ok && (real.data.proposal.empty || real.data.proposal.candidates.every((c) => c.start >= new Date(Date.now() - 60000))), "本物の記録と予定から、最後まで計算できる", real.ok ? "" : real.code);
   }
 
   console.log("\n[9] アカウント1の記録が無事か");

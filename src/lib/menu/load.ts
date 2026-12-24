@@ -9,7 +9,7 @@ import { PREFERENCE_COLUMNS, EXERCISE_COLUMNS, toExerciseItems } from "../exerci
 import type { EmptyProposal } from "../engine/proposal.ts";
 import { fromLocalInputs, toLocalInputs } from "../records/time.ts";
 import { SET_COLUMNS, toSet } from "../records/workout.ts";
-import type { Goal, SessionMinutes } from "../settings/types.ts";
+import type { Goal, Location, SessionMinutes } from "../settings/types.ts";
 import { DEFAULT_AVAILABILITY, type Availability } from "./availability.ts";
 import { buildMenuProposal, type MenuProposal, type Schedule } from "./candidates.ts";
 import { toMenuInput, type MenuInput, type MenuSource } from "./convert.ts";
@@ -48,7 +48,7 @@ export async function loadMenuSource(client: SupabaseClient, now = new Date()): 
     const since = addDays(toLocalInputs(now.toISOString(), timeZone).date, -RECENT_DAYS);
 
     const [settings, exercises, prefs, sessions, conditions, weights, activities] = await Promise.all([
-      client.from("user_settings").select("goal, session_minutes").maybeSingle(),
+      client.from("user_settings").select("goal, session_minutes, location").maybeSingle(),
       readAll((a, b) => client.from("exercises").select(`${EXERCISE_COLUMNS}, push, pull, legs_front, posterior`).order("id").range(a, b)),
       readAll((a, b) =>
         client.from("exercise_preferences").select(`id:exercise_id, ${PREFERENCE_COLUMNS}`).order("exercise_id").range(a, b),
@@ -82,6 +82,7 @@ export async function loadMenuSource(client: SupabaseClient, now = new Date()): 
         timeZone,
         goal: (settings.data?.goal as Goal | undefined) ?? null,
         sessionMinutes: (settings.data?.session_minutes as SessionMinutes | undefined) ?? null,
+        location: (settings.data?.location as Location | undefined) ?? null,
         exercises: toExerciseItems(exercises, prefs).map((e) => {
           const g = groups.get(e.id) as Row;
           return {
@@ -142,15 +143,18 @@ export async function loadSchedule(
   }
 }
 
-/** 次のジムの候補日時と、候補ごとのメニュー */
+export type LoadedProposal = { proposal: MenuProposal | EmptyProposal; input: MenuInput; source: MenuSource; schedule: Schedule };
+
+/** 次のジムの候補日時と、候補ごとのメニュー（画面で使う、もとの記録と予定も一緒に返す） */
 export async function loadMenuProposal(
   client: SupabaseClient,
   now = new Date(),
   availability: Availability = DEFAULT_AVAILABILITY,
-): Promise<{ ok: true; data: MenuProposal | EmptyProposal } | { ok: false; code: string }> {
-  const input = await loadMenuInput(client, now);
-  if (!input.ok) return input;
-  const schedule = await loadSchedule(client, input.data.data.timeZone, now);
+): Promise<{ ok: true; data: LoadedProposal } | { ok: false; code: string }> {
+  const source = await loadMenuSource(client, now);
+  if (!source.ok) return source;
+  const schedule = await loadSchedule(client, source.data.timeZone, now);
   if (!schedule.ok) return schedule;
-  return { ok: true, data: buildMenuProposal(input.data, schedule.data, now, availability) };
+  const input = toMenuInput(source.data);
+  return { ok: true, data: { proposal: buildMenuProposal(input, schedule.data, now, availability), input, source: source.data, schedule: schedule.data } };
 }

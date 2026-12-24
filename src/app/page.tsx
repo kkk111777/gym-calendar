@@ -90,6 +90,13 @@ async function AccountArea() {
         筋トレを記録する
       </Link>
       <Link
+        href="/proposal"
+        className="flex min-h-14 flex-col items-center justify-center rounded-xl border-2 border-emerald-600 bg-emerald-50 px-4 py-2 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-950 dark:text-emerald-200 dark:hover:bg-emerald-900"
+      >
+        <span className="text-base font-bold">次のジムの提案</span>
+        <span className="text-xs">おすすめの日時とメニュー</span>
+      </Link>
+      <Link
         href="/calendar"
         className="flex min-h-12 items-center justify-center rounded-xl border-2 border-blue-600 px-4 text-base font-bold text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-zinc-800"
       >
