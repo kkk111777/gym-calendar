@@ -5,6 +5,7 @@ import { fetchConditionForSession, fetchLastSleep } from "@/lib/condition/data";
 import { createClient } from "@/lib/supabase/server";
 import { fetchRecentSets, groupPreviousSessions, isUuid, SET_COLUMNS, toSet, type Location } from "@/lib/records/workout";
 import { loadCommon } from "../load";
+import { Fresh } from "@/app/fresh";
 import { PastSessionApp } from "../past-session-app";
 import { HistoryShell, LoadError } from "../shell";
 
@@ -56,22 +57,24 @@ async function PastSessionLoader({ params }: { params: Promise<{ id: string }> }
     .sort((a, b) => a.created_at.localeCompare(b.created_at));
 
   return (
-    <PastSessionApp
-      initial={{
-        ...common,
-        session: {
-          id: String(s.id),
-          startedAt: String(s.started_at),
-          endedAt: String(s.ended_at),
-          location: s.location as Location,
-          sets,
-        },
-        newSessionId: crypto.randomUUID(),
-        previousByExercise: groupPreviousSessions(recent.data, 1),
-        previousComplete: recent.data.length < HISTORY_ROWS,
-        condition: condition.data,
-        lastSleepHours: lastSleep.data,
-      }}
-    />
+    <Fresh>
+      <PastSessionApp
+        initial={{
+          ...common,
+          session: {
+            id: String(s.id),
+            startedAt: String(s.started_at),
+            endedAt: String(s.ended_at),
+            location: s.location as Location,
+            sets,
+          },
+          newSessionId: crypto.randomUUID(),
+          previousByExercise: groupPreviousSessions(recent.data, 1),
+          previousComplete: recent.data.length < HISTORY_ROWS,
+          condition: condition.data,
+          lastSleepHours: lastSleep.data,
+        }}
+      />
+    </Fresh>
   );
 }

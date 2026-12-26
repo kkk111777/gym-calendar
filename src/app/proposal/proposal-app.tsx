@@ -1,53 +1,24 @@
 "use client";
-// 提案を見る画面（手順3-4-①）。候補を選ぶと、その日時のメニューと回復に切りかわる。登録は手順3-4-②で足す
+// 提案を見る画面（手順3-4-①）。候補を選ぶと、その日時のメニューと回復に切りかわる。「登録へ進む」で RegisterPanel に切りかわる
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
-import type { ProposalView } from "@/lib/menu/view";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import type { CandidateView, ProposalView } from "@/lib/menu/view";
+import { Card, Footnotes, Notice, SUB, Tag, Why } from "./parts";
+import { RegisterPanel } from "./register-panel";
 
-const SUB = "text-xs leading-5 text-zinc-600 dark:text-zinc-300";
-
-function Card({ title, right, children }: { title: string; right?: ReactNode; children: ReactNode }) {
-  return (
-    <section className="rounded-2xl bg-white p-4 shadow-sm dark:bg-zinc-900">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-50">{title}</h2>
-        {right}
-      </div>
-      <div className="mt-2 space-y-2 text-sm text-zinc-800 dark:text-zinc-100">{children}</div>
-    </section>
-  );
-}
-
-function Tag({ children }: { children: ReactNode }) {
-  return (
-    <span className="inline-block rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-bold whitespace-nowrap text-emerald-800 dark:bg-emerald-900 dark:text-emerald-100">
-      {children}
-    </span>
-  );
-}
-
-function Notice({ children }: { children: ReactNode }) {
-  return <p className="rounded-xl bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:bg-amber-950 dark:text-amber-100">{children}</p>;
-}
-
-function Why({ reasons }: { reasons: string[] }) {
-  return (
-    <details className="mt-1">
-      <summary className="inline-flex min-h-11 cursor-pointer items-center text-sm font-bold text-emerald-700 dark:text-emerald-400">なぜ？</summary>
-      <div className="space-y-1">
-        {reasons.map((r, i) => (
-          <p key={i} className={SUB}>
-            {r}
-          </p>
-        ))}
-      </div>
-    </details>
-  );
-}
-
+// Next.js は前の画面を裏に残すので、そのままだと「やめる」で捨てた変更や、前の「登録しました」が残る。
+// 開き直すたびに新しく始める（ブラウザの「戻る」のときだけ、前の続きを見せる）
 export function ProposalApp({ view }: { view: ProposalView }) {
+  const { bfcacheId } = useRouter();
+  return <Proposal key={bfcacheId} view={view} />;
+}
+
+function Proposal({ view }: { view: ProposalView }) {
   const first = view.empty ? undefined : (view.candidates.find((c) => c.recommended) ?? view.candidates[0]);
   const [chosen, setChosen] = useState(first?.key);
+  // 登録の画面を開いているとき。予定の番号を先に決めておくので、何度送っても1件にしかならない
+  const [registering, setRegistering] = useState<{ cand: CandidateView; eventId: string } | null>(null);
 
   if (view.empty) {
     return (
@@ -59,6 +30,8 @@ export function ProposalApp({ view }: { view: ProposalView }) {
       </div>
     );
   }
+
+  if (registering) return <RegisterPanel view={view} cand={registering.cand} eventId={registering.eventId} onCancel={() => setRegistering(null)} />;
 
   // 画面を読み直して候補が変わったときは、おすすめに戻す
   const cur = view.candidates.find((c) => c.key === chosen) ?? first;
@@ -127,7 +100,7 @@ export function ProposalApp({ view }: { view: ProposalView }) {
             })}
           </fieldset>
         )}
-        <p className={SUB}>今は、平日18:00〜22:00と土日9:00〜21:00から探しています（この時間帯は、あとで変えられるようにします）。カレンダーへの登録も準備中です。</p>
+        <p className={SUB}>今は、平日18:00〜22:00と土日9:00〜21:00から探しています（この時間帯は、あとで変えられるようにします）。</p>
         <Link href="/calendar" className="inline-flex min-h-11 items-center text-sm font-bold text-emerald-700 underline dark:text-emerald-400">
           カレンダーを見る →
         </Link>
@@ -171,6 +144,22 @@ export function ProposalApp({ view }: { view: ProposalView }) {
         {view.diet && <p className={SUB}>体重を減らすには食事も大切です。このアプリは食事の助言はしません。</p>}
       </Card>
 
+      {cur && (
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              setRegistering({ cand: cur, eventId: crypto.randomUUID() });
+              window.scrollTo(0, 0);
+            }}
+            className="min-h-14 w-full rounded-xl bg-emerald-600 px-4 py-2 text-lg font-bold text-white hover:bg-emerald-700"
+          >
+            この日時とメニューで登録へ進む
+          </button>
+          <p className={`mt-1 text-center ${SUB}`}>{cur.label}・次の画面で、メニューを変えられます</p>
+        </div>
+      )}
+
       <Card title="4. 前回から変えたところ">
         <ul className="space-y-2">
           {plan.changes.map((c, i) => (
@@ -207,29 +196,7 @@ export function ProposalApp({ view }: { view: ProposalView }) {
         <p className={SUB}>回復の時間は推定で、正確に予測できるものではありません。</p>
       </Card>
 
-      <div className={`space-y-2 px-1 ${SUB}`}>
-        <p>痛みや体調不良がある日は無理しないでください。</p>
-        <p>〔研究〕＝研究でわかっていること、〔指針〕＝運動の専門団体のおすすめ、〔目安〕＝このアプリが決めた数字。[ ]の数字は参考文献の番号です。</p>
-        {view.references.length > 0 && (
-          <details>
-            <summary className="inline-flex min-h-11 cursor-pointer items-center font-bold">参考文献（{view.references.length}件）</summary>
-            <ul className="space-y-1">
-              {view.references.map((r) => (
-                <li key={r.no}>
-                  [{r.no}]{" "}
-                  {r.url ? (
-                    <a href={r.url} target="_blank" rel="noopener noreferrer" className="underline">
-                      {r.title}
-                    </a>
-                  ) : (
-                    r.title
-                  )}
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
-      </div>
+      <Footnotes references={view.references} />
     </div>
   );
 }

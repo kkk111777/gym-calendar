@@ -6,6 +6,7 @@ import { Suspense } from "react";
 import { fetchBodyProfile, fetchBodyRecords } from "@/lib/body/data";
 import { toLocalInputs } from "@/lib/records/time";
 import { createClient } from "@/lib/supabase/server";
+import { Fresh } from "@/app/fresh";
 import { BodyApp } from "./body-app";
 
 export const metadata: Metadata = { title: "体重・体組成 | Gym Calendar" };
@@ -43,5 +44,9 @@ async function BodyLoader() {
     );
   }
   const today = toLocalInputs(new Date().toISOString(), profile.data.timezone).date;
-  return <BodyApp initialProfile={profile.data} initialRecords={records.data} today={today} />;
+  return (
+    <Fresh>
+      <BodyApp initialProfile={profile.data} initialRecords={records.data} today={today} />
+    </Fresh>
+  );
 }

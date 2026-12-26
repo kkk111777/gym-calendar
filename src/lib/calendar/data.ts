@@ -105,5 +105,10 @@ export async function loadCalendarRange(
     intensityLabel: INTENSITY[Number(a.intensity) as 1 | 2 | 3]?.label ?? "",
   }));
 
-  return { ok: true, data: buildEntries(rows, sessionRows, activityRows) };
+  // 提案から登録したメニューが付いている予定（読めなくても、カレンダーは出す）
+  const gymIds = rows.filter((r) => r.kind === "gym" && r.source === "single" && r.eventId).map((r) => r.eventId as string);
+  const menus = gymIds.length ? await client.from("proposals").select("calendar_event_id").in("calendar_event_id", gymIds) : null;
+  const menuIds = new Set(((menus?.data ?? []) as Record<string, unknown>[]).map((m) => String(m.calendar_event_id)));
+
+  return { ok: true, data: buildEntries(rows, sessionRows, activityRows, menuIds) };
 }

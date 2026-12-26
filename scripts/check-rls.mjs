@@ -12,6 +12,7 @@
 // 2026-12-23、ホームの前日チェックの案内（[19]）を足した。
 // フェーズ3 手順3-2で、提案の計算に使う記録の読み込み（[20]）を足した。
 // 手順3-3で、候補の日時に使う予定の読み込み（[21]）を足した。
+// 手順3-4-②で、提案の登録（[22]）を足した。
 //
 // 使い方（gym-calendar フォルダで）：
 //   node --env-file=.env.local --env-file=.env.test.local scripts/check-rls.mjs
@@ -77,9 +78,11 @@ import {
 } from "../src/lib/calendar/link-store.ts";
 import { postponeAndLink, undoPostpone } from "../src/lib/calendar/postpone.ts";
 import { loadDayBeforeGuide } from "../src/lib/calendar/day-before.ts";
-import { loadMenuInput, loadMenuProposal, loadMenuSource, loadSchedule } from "../src/lib/menu/load.ts";
+import { loadMenuInput, loadMenuOptions, loadMenuProposal, loadMenuSource, loadSchedule } from "../src/lib/menu/load.ts";
 import { buildMenuProposal } from "../src/lib/menu/candidates.ts";
 import { toMenuInput } from "../src/lib/menu/convert.ts";
+import { loadRegisteredMenu, registerProposal, updateRegisteredItems } from "../src/lib/menu/store.ts";
+import { loadCalendarRange } from "../src/lib/calendar/data.ts";
 import { buildProposal } from "../src/lib/engine/index.ts";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -1263,6 +1266,10 @@ async function main() {
 
     // 1回だけの予定Qを延期 → 元に戻す
     const q0 = await qRow();
+    const qMenu = async () => JSON.stringify((await c1.from("proposals").select("menu, revision").eq("calendar_event_id", keyQ.eventId).maybeSingle()).data);
+    const qm = await c1.from("proposals").insert({ calendar_event_id: keyQ.eventId, menu: { version: 2, goalLabel: tag } });
+    const qm0 = await qMenu();
+    check(!qm.error && qm0.includes(tag), "（準備）Qにメニューを付ける", qm.error?.message);
     const d1 = await postponeAndLink(c1, X, keyQ, crypto.randomUUID(), TZ, TODAY);
     const q1 = await qRow();
     check(d1.ok && await st(X) === "manual:Q" && q1.starts_at.startsWith("2000-04-15T09:00") && Date.parse(q1.ends_at) - Date.parse(q1.starts_at) === 3600000,
@@ -1271,7 +1278,9 @@ async function main() {
     check(hasOnly(d1, "B"), "重なりの知らせ：動かした先で重なるBだけが出る（動かしたQ自身は出ない）", JSON.stringify(d1.ok && d1.data.conflicts));
     const again = await postponeAndLink(c1, X, keyR13, crypto.randomUUID(), TZ, TODAY);
     check(!again.ok && again.code === "already_linked", "もうつながっている記録は延期できない", JSON.stringify(again));
+    const qm1 = await qMenu();
     const u1 = await undoPostpone(c1, d1.data.undo);
+    check(qm1 === qm0 && (await qMenu()) === qm0, "延期しても、元に戻しても、Qのメニューは同じ");
     const q2 = await qRow();
     check(u1.ok && await st(X) === "auto:-" && q2.starts_at === q0.starts_at && q2.ends_at === q0.ends_at, "元に戻す：Qは4/10に戻り、Xは予定なしに戻る", JSON.stringify({ u1, q2 }));
 
@@ -1448,6 +1457,72 @@ async function main() {
     check(!(await loadSchedule(anon, TZ, NOW)).ok, "未ログイン：予定は読めない");
     const real = await loadMenuProposal(c1);
     check(real.ok && (real.data.proposal.empty || real.data.proposal.candidates.every((c) => c.start >= new Date(Date.now() - 60000))), "本物の記録と予定から、最後まで計算できる", real.ok ? "" : real.code);
+  }
+
+  console.log("\n[22] 提案の登録（フェーズ3 手順3-4-②）");
+  {
+    // 2099年5月8日（金）を使う（過ぎた時刻は登録できないため。月〜木は、[21] の毎週の予定がずっと先まで入っている）
+    const TZ = "Asia/Tokyo";
+    const A = crypto.randomUUID();
+    const B = crypto.randomUUID();
+    const C = crypto.randomUUID();
+    const D = crypto.randomUUID();
+    cal.c1Events.push(A, B, C);
+    cal.c2Events.push(D);
+    const menu = { version: 2, goalLabel: tag, side: "全身", restText: null, cardio: null, focus: [], changes: [], ready: { label: "通常", reasons: [] }, diet: false, references: [],
+      items: [{ exerciseId: COMMON_BENCH, name: "ベンチプレス", type: "weight_reps", weight: 62.5, reps: "8〜12回", sets: 3, rest: "1〜2分", rir: "", tags: [], reasons: ["理由"], origin: { weight: 62.5, reps: "8〜12回", sets: 3 } }] };
+    const at = (h) => `2099-05-08T${h}:00:00Z`; // 日本時間は +9時間
+    const reg = (c, eventId, s = "09", e = "10", allowOverlap = false) => registerProposal(c, { eventId, startsAt: at(s), endsAt: at(e), menu, allowOverlap }, TZ);
+    const both = await Promise.all([reg(c1, A), reg(c1, A), reg(c1, A)]);
+    check(both.every((r) => r.ok) && both.filter((r) => !r.already).length === 1, "同じ登録を3回同時に送っても、作るのは1回だけ", JSON.stringify(both));
+    const evs = await c1.from("calendar_events").select("id, title, memo").gte("starts_at", at("00")).lt("starts_at", at("23"));
+    check(evs.data?.length === 1 && evs.data[0].title === "ジム（全身）" && evs.data[0].memo === null, "予定は1件。メモは空いている", JSON.stringify(evs.data));
+    const ov = await reg(c1, B, "09", "11");
+    check(!ov.ok && ov.code === "overlap" && ov.conflicts.length === 1 && ov.conflicts[0].includes("18:00〜19:00"), "重なる予定があれば、作らずに知らせる", JSON.stringify(ov));
+    check(!(await reg(c1, B, "00", "01")).ok, "同じ日の別のジムも知らせる");
+    check((await c1.from("calendar_events").select("id").eq("id", B)).data?.length === 0, "知らせただけのときは、予定を作らない");
+    check((await reg(c1, B, "09", "11", true)).ok, "「このまま登録」なら作れる");
+    const two = await reg(c2, D);
+    check(two.ok, "アカウント2の登録は、アカウント1の予定と重ならない", JSON.stringify(two));
+    const got = await loadRegisteredMenu(c1, A);
+    check(got.ok && got.data?.menu.items[0].weight === 62.5 && got.data.menu.goalLabel === tag, "予定からメニューを読める", JSON.stringify(got));
+    const other = await loadRegisteredMenu(c2, A);
+    check(other.ok && other.data === null, "他人のメニューは見えない");
+    check(blocked(await c2.from("proposals").delete().eq("calendar_event_id", A).select()), "他人のメニューは消せない");
+    check(blocked(await c2.from("proposals").insert({ calendar_event_id: C, menu }).select()), "ない予定にメニューは付けられない");
+    check(!(await reg(c2, A)).ok, "他人の予定の番号では登録できない");
+    // 登録したあとに直す（2026-12-26）
+    const plank = { ...menu.items[0], exerciseId: "00000000-0000-4000-8000-000000000057", name: "プランク", type: "time_only", weight: null, reps: "30〜60秒", origin: null };
+    const next = [plank, { ...menu.items[0], weight: 65, sets: 4 }];
+    const rev = async () => (await loadRegisteredMenu(c1, A)).data?.revision;
+    const same = async (want) => JSON.stringify((await loadRegisteredMenu(c1, A)).data?.menu.items) === JSON.stringify(want);
+    const r1 = await rev();
+    const twice = await Promise.all([updateRegisteredItems(c1, A, next, r1), updateRegisteredItems(c1, A, next, r1), updateRegisteredItems(c1, A, next, r1)]);
+    check(twice.every((r) => r.ok) && (await rev()) === r1 + 1 && (await same(next)), "登録したメニューを直せる（追加・並び替え・重さ・セット数）。3回同時に送っても1回分", JSON.stringify(twice));
+    const stale = await updateRegisteredItems(c1, A, [plank], r1);
+    check(!stale.ok && stale.code === "changed_elsewhere" && (await same(next)), "古い画面からは上書きできない", JSON.stringify(stale));
+    const theirs = await updateRegisteredItems(c2, A, [plank], r1 + 1);
+    check(!theirs.ok && blocked(await c2.from("proposals").update({ menu }).eq("calendar_event_id", A).select()) && (await same(next)), "他人のメニューは直せない", JSON.stringify(theirs));
+    check(!(await updateRegisteredItems(anon, A, [plank], r1 + 1)).ok && blocked(await anon.from("proposals").update({ menu }).eq("calendar_event_id", A).select()), "未ログイン：直せない");
+    check(blocked(await c1.from("proposals").update({ calendar_event_id: B }).eq("calendar_event_id", A).select()) && blocked(await c1.from("proposals").update({ revision: 1 }).eq("calendar_event_id", A).select()), "中身のほか（どの予定か・版）は変えられない");
+    const opt = await loadMenuOptions(c1);
+    check(opt.ok && opt.data.exercises.some((e) => e.type === "time_only") && opt.data.exercises.some((e) => e.type === "assisted_reps"), "直す画面で、時間だけ・補助の種目も選べる", opt.ok ? "" : opt.code);
+    // 日時を変えても、メニューはそのまま
+    const single = { source: "single", eventId: A };
+    const kept = async (label, r) => check(r.ok && (await same(next)), label, JSON.stringify(r));
+    const mv = await movePlan(c1, single, "this", "2099-05-09", "10:00", crypto.randomUUID(), TZ);
+    await kept("予定を動かしても、メニューは同じ", mv);
+    await kept("「元に戻す」でも、メニューは同じ", await undoMove(c1, mv.data));
+    await kept("予定の名前・日時・メモを直しても、メニューは同じ", await editPlan(c1, single, "this", { kind: "gym", title: `${tag}_直した`, memo: "メモ", allDay: false, date: "2099-05-08",
+      startTime: "20:00", durationMin: 90, endDate: "2099-05-08", repeat: false, weekdays: [5], startsOn: "2099-05-08", untilOn: null }, crypto.randomUUID(), TZ));
+    check(!(await loadRegisteredMenu(anon, A)).ok && !(await reg(anon, C)).ok, "未ログイン：見る・登録はできない");
+    const past = await registerProposal(c1, { eventId: C, startsAt: "2020-01-01T09:00:00Z", endsAt: "2020-01-01T10:00:00Z", menu, allowOverlap: true }, TZ);
+    check(!past.ok && past.code === "proposal_past", "過ぎた時刻は断る", JSON.stringify(past));
+    const month = await loadCalendarRange(c1, "2099-05-01", "2099-05-31", TZ);
+    check(month.ok && month.data.filter((e) => e.detail.hasMenu).length === 2, "カレンダーの予定に、メニューの印が付く", month.ok ? "" : month.code);
+    const del = await deletePlan(c1, { source: "single", eventId: A }, "this", crypto.randomUUID());
+    const gone = await c1.from("proposals").select("calendar_event_id").eq("calendar_event_id", A);
+    check(del.ok && gone.data?.length === 0, "予定を消すと、メニューも消える");
   }
 
   console.log("\n[9] アカウント1の記録が無事か");

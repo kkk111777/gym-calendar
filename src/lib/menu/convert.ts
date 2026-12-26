@@ -27,6 +27,7 @@ export type MenuExercise = {
   name: string;
   equipment: Equipment;
   isOwn: boolean;
+  archived?: boolean; // しまった種目（登録のときに選ぶ一覧に出さない）
   recordType: RecordType; // 今使う記録方法（自分だけの設定を当てはめたあと）
   step: number; // 今使う刻み（同上）
   push: number;

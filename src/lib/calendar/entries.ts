@@ -93,6 +93,7 @@ export type EntryDetail = {
   session: SessionRow | null;
   activity: ActivityRow | null;
   linkMode: "auto" | "manual" | "off" | null;
+  hasMenu?: boolean; // 提案から登録したメニューが付いている予定（手順3-4-②）
 };
 
 export function addDays(date: string, n: number) {
@@ -117,7 +118,7 @@ export function sessionTitle(s: SessionRow) {
   return `筋トレ（${place}）`;
 }
 
-export function buildEntries(rows: CalendarRow[], sessions: SessionRow[], activities: ActivityRow[]): Entry[] {
+export function buildEntries(rows: CalendarRow[], sessions: SessionRow[], activities: ActivityRow[], menuIds: ReadonlySet<string> = new Set()): Entry[] {
   const sessionById = new Map(sessions.map((s) => [s.id, s]));
   const shown = new Set<string>();
   const out: Entry[] = [];
@@ -155,6 +156,7 @@ export function buildEntries(rows: CalendarRow[], sessions: SessionRow[], activi
         session,
         activity: null,
         linkMode: r.linkMode,
+        hasMenu: r.eventId !== null && menuIds.has(r.eventId),
       },
     });
   }

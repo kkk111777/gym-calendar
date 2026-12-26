@@ -15,13 +15,14 @@
 //   繰り返しの予定は、直す・消す・動かすときに「この予定のみ／これ以降すべて／すべて」を選ぶ
 //   動かしたあとは「元に戻す」ができる。保存できなかったら元の位置に戻して知らせる
 import FullCalendar from "@fullcalendar/react";
-import type { DatesSetArg, EventClickArg, EventDropArg, EventInput } from "@fullcalendar/core";
+import type { DatesSetArg, DayHeaderContentArg, EventClickArg, EventDropArg, EventInput } from "@fullcalendar/core";
 import interactionPlugin, { type DateClickArg } from "@fullcalendar/interaction";
 import jaLocale from "@fullcalendar/core/locales/ja";
 import dayGridPlugin from "@fullcalendar/daygrid";
 import timeGridPlugin from "@fullcalendar/timegrid";
 import luxonPlugin from "@fullcalendar/luxon3";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ENTRY_STYLE,
@@ -90,7 +91,16 @@ function targetOf(ref: PlanRef) {
     : { source: "series" as const, seriesId: ref.seriesId, occurrenceDate: ref.occurrenceDate, eventId: ref.eventId };
 }
 
-export function CalendarApp({ timeZone, initialDate }: { timeZone: string; initialDate?: string }) {
+type Props = { timeZone: string; initialDate?: string };
+
+// Next.js は前に見た画面を裏に残すので、そのままだと登録する前のカレンダーが出てしまう。
+// リンクで開いたときは新しく始める（?date= の日も、毎回そのとおりに開く）
+export function CalendarApp(props: Props) {
+  const { bfcacheId } = useRouter();
+  return <Calendar key={`${bfcacheId}:${props.initialDate ?? ""}`} {...props} />;
+}
+
+function Calendar({ timeZone, initialDate }: Props) {
   // どちらの表示で始めるかは、画面の幅とブラウザの記憶で決まる＝ブラウザで開いてから決める
   const [view, setView] = useState<CalendarView | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
@@ -134,6 +144,12 @@ export function CalendarApp({ timeZone, initialDate }: { timeZone: string; initi
     if (res.ok) setEntries(res.data);
     else setError(true);
   }, []);
+
+  // ブラウザの「戻る」で、裏に残っていた画面がまた出たときも読み直す（はじめて開いたときは onDatesSet が読む）
+  useEffect(() => {
+    const r = lastRange.current;
+    if (r) void load(r.start, r.end);
+  }, [load]);
 
   const onDatesSet = useCallback(
     (arg: DatesSetArg) => {
@@ -472,6 +488,7 @@ export function CalendarApp({ timeZone, initialDate }: { timeZone: string; initi
             moreLinkText={(n) => `ほか${n}件`}
             eventTimeFormat={{ hour: "2-digit", minute: "2-digit", hour12: false }}
             slotLabelFormat={{ hour: "2-digit", minute: "2-digit", hour12: false }}
+            views={{ timeGridWeek: { dayHeaderContent: weekHeader } }}
             events={events}
             datesSet={onDatesSet}
             eventClick={onEventClick}
@@ -641,6 +658,22 @@ function Legend() {
   );
 }
 
+// 週表示の日付。スマホの狭い列には「12/20(日)」が入らず隣と重なるので、曜日と日にちの2段にする（月は上の見出しに出る）
+function weekHeader({ text }: DayHeaderContentArg) {
+  const m = /^\d+\/(\d+)\s*[(（](.)[)）]$/.exec(text);
+  if (!m) return text;
+  return (
+    <>
+      <span className="hidden md:inline">{text}</span>
+      <span className="block text-center text-sm leading-5 md:hidden">
+        {m[2]}
+        <br />
+        {m[1]}
+      </span>
+    </>
+  );
+}
+
 function deleteMessage(d: DeleteAsk, timeZone: string): string[] {
   const ref = d.entry.detail.ref as PlanRef;
   const when = ref.allDay
@@ -648,7 +681,10 @@ function deleteMessage(d: DeleteAsk, timeZone: string): string[] {
       ? `${dateText(ref.startDate)} 終日`
       : `${dateText(ref.startDate)}〜${dateText(ref.endDate)}`
     : `${formatDay(ref.startsAt as string, timeZone)} ${formatClock(ref.startsAt as string, timeZone)}`;
-  if (ref.source === "single") return [`「${ref.title}」（${when}）を消します。`];
+  if (ref.source === "single") {
+    const main = `「${ref.title}」（${when}）を消します。`;
+    return d.entry.detail.hasMenu ? [main, "この予定に登録したメニューも一緒に消えます。筋トレの記録は消えません。"] : [main];
+  }
   const occ = dateText(ref.occurrenceDate as string);
   if (d.scope === "this") return [`「${ref.title}」の${occ}の回だけを消します。ほかの回はそのままです。`];
   if (d.scope === "following") return [`「${ref.title}」の${occ}の回と、それより後の回を消します。前の回は残ります。`];

@@ -636,7 +636,7 @@ export async function overlapsAfterMove(
   return r.ok ? r.data : [];
 }
 
-function overlapLabel(
+export function overlapLabel(
   title: string,
   kind: PlanKind,
   allDay: boolean,

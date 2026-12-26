@@ -6,6 +6,7 @@ import { Suspense } from "react";
 import { fetchActivities } from "@/lib/activity/data";
 import { toLocalInputs } from "@/lib/records/time";
 import { createClient } from "@/lib/supabase/server";
+import { Fresh } from "@/app/fresh";
 import { ActivityApp } from "./activity-app";
 
 export const metadata: Metadata = { title: "運動記録 | Gym Calendar" };
@@ -46,5 +47,9 @@ async function ActivityLoader() {
     );
   }
   const today = toLocalInputs(new Date().toISOString(), String(profile.data?.timezone ?? "Asia/Tokyo")).date;
-  return <ActivityApp initialRecords={records.data} today={today} />;
+  return (
+    <Fresh>
+      <ActivityApp initialRecords={records.data} today={today} />
+    </Fresh>
+  );
 }

@@ -230,8 +230,13 @@ function DetailBody({ entry, timeZone }: { entry: Entry; timeZone: string }) {
         {linkText(entry) && <Row label="つなぎ方">{linkText(entry)}</Row>}
       </dl>
 
-      {(d.session || d.activity) && (
+      {(d.session || d.activity || d.hasMenu) && (
         <div className="mt-4 flex flex-wrap gap-2 text-sm">
+          {d.hasMenu && d.ref?.eventId && (
+            <Link href={`/proposal/${d.ref.eventId}`} className="rounded-lg bg-blue-600 px-4 py-2 font-bold text-white hover:bg-blue-700">
+              📋 メニューを見る
+            </Link>
+          )}
           {d.session && (
             <Link
               href={`/history/${d.session.id}`}

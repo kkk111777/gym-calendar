@@ -4,6 +4,7 @@ import { connection } from "next/server";
 import { fetchLastSleep } from "@/lib/condition/data";
 import { createClient } from "@/lib/supabase/server";
 import { loadCommon } from "../load";
+import { Fresh } from "@/app/fresh";
 import { PastSessionApp } from "../past-session-app";
 import { HistoryShell, LoadError } from "../shell";
 
@@ -25,17 +26,19 @@ async function NewPastSessionLoader() {
   const [common, lastSleep] = await Promise.all([loadCommon(supabase), fetchLastSleep(supabase)]);
   if (!common || !lastSleep.ok) return <LoadError />;
   return (
-    <PastSessionApp
-      initial={{
-        ...common,
-        session: null,
-        // 回の番号は先に作っておく（送り直しても同じ回になる）
-        newSessionId: crypto.randomUUID(),
-        previousByExercise: {},
-        previousComplete: false,
-        condition: null,
-        lastSleepHours: lastSleep.data,
-      }}
-    />
+    <Fresh>
+      <PastSessionApp
+        initial={{
+          ...common,
+          session: null,
+          // 回の番号は先に作っておく（送り直しても同じ回になる）
+          newSessionId: crypto.randomUUID(),
+          previousByExercise: {},
+          previousComplete: false,
+          condition: null,
+          lastSleepHours: lastSleep.data,
+        }}
+      />
+    </Fresh>
   );
 }

@@ -15,6 +15,7 @@ import {
   type WorkoutSet,
 } from "@/lib/records/workout";
 import { EXERCISE_COLUMNS, PREFERENCE_COLUMNS, toExerciseItems } from "@/lib/exercises/items";
+import { Fresh } from "@/app/fresh";
 import { RecordApp, type RecordInitial } from "./record-app";
 
 export const metadata: Metadata = { title: "筋トレの記録 | Gym Calendar" };
@@ -156,5 +157,9 @@ async function RecordLoader() {
     lastSleepHours: lastSleep.ok ? lastSleep.data : null,
   };
 
-  return <RecordApp initial={initial} />;
+  return (
+    <Fresh>
+      <RecordApp initial={initial} />
+    </Fresh>
+  );
 }

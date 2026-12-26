@@ -6,6 +6,7 @@ import { Suspense } from "react";
 import { fetchConditionLogs, fetchLastSleep } from "@/lib/condition/data";
 import { toLocalInputs } from "@/lib/records/time";
 import { createClient } from "@/lib/supabase/server";
+import { Fresh } from "@/app/fresh";
 import { ConditionApp } from "./condition-app";
 
 export const metadata: Metadata = { title: "体調 | Gym Calendar" };
@@ -48,5 +49,9 @@ async function ConditionLoader() {
   }
   const timezone = String(profile.data?.timezone ?? "Asia/Tokyo");
   const today = toLocalInputs(new Date().toISOString(), timezone).date;
-  return <ConditionApp initialLogs={logs.data} lastSleep={lastSleep.data} today={today} timezone={timezone} />;
+  return (
+    <Fresh>
+      <ConditionApp initialLogs={logs.data} lastSleep={lastSleep.data} today={today} timezone={timezone} />
+    </Fresh>
+  );
 }

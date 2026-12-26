@@ -5,6 +5,7 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { listOwnExercises } from "@/lib/exercises/own";
+import { Fresh } from "@/app/fresh";
 import { ExercisesApp } from "./exercises-app";
 
 export const metadata: Metadata = { title: "自分の種目 | Gym Calendar" };
@@ -54,5 +55,9 @@ async function ExercisesLoader() {
       </p>
     );
   }
-  return <ExercisesApp initial={r.data} />;
+  return (
+    <Fresh>
+      <ExercisesApp initial={r.data} />
+    </Fresh>
+  );
 }

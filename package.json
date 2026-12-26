@@ -20,7 +20,8 @@
     "test:engine-compare": "node --no-warnings --env-file-if-exists=.env.test.local tests/engine-compare.mjs",
     "test:menu-input": "node --no-warnings tests/menu-input.test.mjs",
     "test:menu-candidates": "node --no-warnings tests/menu-candidates.test.mjs",
-    "test:menu-view": "node --no-warnings tests/menu-view.test.mjs"
+    "test:menu-view": "node --no-warnings tests/menu-view.test.mjs",
+    "test:menu-draft": "node --no-warnings tests/menu-draft.test.mjs"
   },
   "dependencies": {
     "@fullcalendar/core": "6.1.22",

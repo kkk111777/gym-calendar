@@ -5,6 +5,7 @@ import { connection } from "next/server";
 import { Suspense } from "react";
 import { fetchSettings } from "@/lib/settings/data";
 import { createClient } from "@/lib/supabase/server";
+import { Fresh } from "@/app/fresh";
 import { SetupApp } from "./setup-app";
 
 export const metadata: Metadata = { title: "初回設定 | Gym Calendar" };
@@ -41,5 +42,9 @@ async function SetupLoader() {
       </p>
     );
   }
-  return <SetupApp initial={settings.data} />;
+  return (
+    <Fresh>
+      <SetupApp initial={settings.data} />
+    </Fresh>
+  );
 }

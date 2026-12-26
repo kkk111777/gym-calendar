@@ -6,6 +6,7 @@ import { formatClock } from "@/lib/records/time";
 import { fetchSettings } from "@/lib/settings/data";
 import { createClient } from "@/lib/supabase/server";
 import { logout } from "./auth/actions";
+import { Fresh } from "./fresh";
 
 export default function Home() {
   return (
@@ -22,7 +23,9 @@ export default function Home() {
         </p>
         <div className="mt-6">
           <Suspense fallback={<p className="text-sm text-zinc-500">読み込み中…</p>}>
-            <AccountArea />
+            <Fresh refreshOnShow>
+              <AccountArea />
+            </Fresh>
           </Suspense>
         </div>
       </div>

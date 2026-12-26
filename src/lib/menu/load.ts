@@ -6,13 +6,16 @@ import { toRow } from "../calendar/data.ts";
 import { addDays } from "../calendar/entries.ts";
 import { toLog } from "../condition/data.ts";
 import { PREFERENCE_COLUMNS, EXERCISE_COLUMNS, toExerciseItems } from "../exercises/items.ts";
+import { defaultSettings } from "../engine/config.ts";
 import type { EmptyProposal } from "../engine/proposal.ts";
 import { fromLocalInputs, toLocalInputs } from "../records/time.ts";
 import { SET_COLUMNS, toSet } from "../records/workout.ts";
 import type { Goal, Location, SessionMinutes } from "../settings/types.ts";
 import { DEFAULT_AVAILABILITY, type Availability } from "./availability.ts";
 import { buildMenuProposal, type MenuProposal, type Schedule } from "./candidates.ts";
-import { toMenuInput, type MenuInput, type MenuSource } from "./convert.ts";
+import { GOAL_FOR_ENGINE, engineKeys, toMenuInput, type MenuExercise, type MenuInput, type MenuSource } from "./convert.ts";
+import type { ExerciseOption, ItemDefaults } from "./draft.ts";
+import { exerciseOptions, itemDefaults } from "./view.ts";
 
 type Row = Record<string, unknown>;
 type Page = PromiseLike<{ data: unknown; error: unknown }>;
@@ -40,6 +43,47 @@ function validTimeZone(v: unknown): string {
   }
 }
 
+const readExercises = (client: SupabaseClient) =>
+  Promise.all([
+    readAll((a, b) => client.from("exercises").select(`${EXERCISE_COLUMNS}, push, pull, legs_front, posterior`).order("id").range(a, b)),
+    readAll((a, b) => client.from("exercise_preferences").select(`id:exercise_id, ${PREFERENCE_COLUMNS}`).order("exercise_id").range(a, b)),
+  ]);
+
+function toMenuExercises(exercises: Row[], prefs: Row[]): MenuExercise[] {
+  const groups = new Map(exercises.map((e) => [String(e.id), e]));
+  return toExerciseItems(exercises, prefs).map((e) => {
+    const g = groups.get(e.id) as Row;
+    return {
+      id: e.id,
+      name: e.name,
+      equipment: e.equipment,
+      isOwn: e.isOwn,
+      archived: e.archived,
+      recordType: e.recordType,
+      step: e.step,
+      push: Number(g.push),
+      pull: Number(g.pull),
+      legsFront: Number(g.legs_front),
+      posterior: Number(g.posterior),
+    };
+  });
+}
+
+/** 登録したメニューを直す画面で使う、選べる種目と初期値（記録は読まない） */
+export async function loadMenuOptions(client: SupabaseClient): Promise<{ ok: true; data: { exercises: ExerciseOption[]; defaults: ItemDefaults } } | { ok: false; code: string }> {
+  try {
+    const [settings, [exercises, prefs]] = await Promise.all([client.from("user_settings").select("goal").maybeSingle(), readExercises(client)]);
+    if (settings.error) throw settings.error;
+    const list = toMenuExercises(exercises, prefs);
+    const cfg = defaultSettings();
+    const goal = settings.data?.goal as Goal | undefined;
+    if (goal) cfg.goal = GOAL_FOR_ENGINE[goal];
+    return { ok: true, data: { exercises: exerciseOptions(list, engineKeys(list)), defaults: itemDefaults(cfg) } };
+  } catch {
+    return { ok: false, code: "load_failed" };
+  }
+}
+
 export async function loadMenuSource(client: SupabaseClient, now = new Date()): Promise<{ ok: true; data: MenuSource } | { ok: false; code: string }> {
   try {
     const profile = await client.from("profiles").select("timezone").maybeSingle();
@@ -47,12 +91,9 @@ export async function loadMenuSource(client: SupabaseClient, now = new Date()): 
     const timeZone = validTimeZone(profile.data?.timezone);
     const since = addDays(toLocalInputs(now.toISOString(), timeZone).date, -RECENT_DAYS);
 
-    const [settings, exercises, prefs, sessions, conditions, weights, activities] = await Promise.all([
+    const [settings, [exercises, prefs], sessions, conditions, weights, activities] = await Promise.all([
       client.from("user_settings").select("goal, session_minutes, location").maybeSingle(),
-      readAll((a, b) => client.from("exercises").select(`${EXERCISE_COLUMNS}, push, pull, legs_front, posterior`).order("id").range(a, b)),
-      readAll((a, b) =>
-        client.from("exercise_preferences").select(`id:exercise_id, ${PREFERENCE_COLUMNS}`).order("exercise_id").range(a, b),
-      ),
+      readExercises(client),
       readAll((a, b) =>
         client
           .from("workout_sessions")
@@ -75,7 +116,6 @@ export async function loadMenuSource(client: SupabaseClient, now = new Date()): 
     ]);
     if (settings.error) throw settings.error;
 
-    const groups = new Map(exercises.map((e) => [String(e.id), e]));
     return {
       ok: true,
       data: {
@@ -83,21 +123,7 @@ export async function loadMenuSource(client: SupabaseClient, now = new Date()): 
         goal: (settings.data?.goal as Goal | undefined) ?? null,
         sessionMinutes: (settings.data?.session_minutes as SessionMinutes | undefined) ?? null,
         location: (settings.data?.location as Location | undefined) ?? null,
-        exercises: toExerciseItems(exercises, prefs).map((e) => {
-          const g = groups.get(e.id) as Row;
-          return {
-            id: e.id,
-            name: e.name,
-            equipment: e.equipment,
-            isOwn: e.isOwn,
-            recordType: e.recordType,
-            step: e.step,
-            push: Number(g.push),
-            pull: Number(g.pull),
-            legsFront: Number(g.legs_front),
-            posterior: Number(g.posterior),
-          };
-        }),
+        exercises: toMenuExercises(exercises, prefs),
         sessions: sessions.map((s) => ({
           id: String(s.id),
           endedAt: (s.ended_at as string | null) ?? null,

@@ -7,25 +7,39 @@
 // * 重さの計算とその日の調整が重なったときは、「変えたところ」に両方の理由を出す（v1.8 は調整だけ。2026-12-25 本人決定。計算は変えない）
 // * 画面（ブラウザ）に渡すので、文字・数字だけの形にする
 import type { CalendarRow } from "../calendar/entries.ts";
-import { GROUP_LABEL } from "../engine/config.ts";
+import { GROUP_LABEL, goalParams } from "../engine/config.ts";
+import type { Settings } from "../engine/settings.ts";
 import type { Change, Plan } from "../engine/adapt.ts";
 import type { EmptyProposal } from "../engine/proposal.ts";
-import { weightText, type Item } from "../engine/progression.ts";
+import { rirText, weightText, type Item } from "../engine/progression.ts";
 import { REFERENCES } from "../engine/references.ts";
 import { formatDuration } from "../exercises/catalog.ts";
 import { formatClock, formatDay } from "../records/time.ts";
 import type { WorkoutSet } from "../records/workout.ts";
 import type { MenuProposal } from "./candidates.ts";
-import type { MenuInput, MenuSource } from "./convert.ts";
+import { repsRange, type ExerciseOption, type ItemDefaults } from "./draft.ts";
+import type { MenuExercise, MenuInput, MenuSource } from "./convert.ts";
 
+export type MenuItemView = {
+  name: string;
+  line: string; // 「60kg × 8〜12回 × 3セット」
+  sub: string; // 休憩と止めどころ
+  tags: string[];
+  reasons: string[];
+  // ここから下は、登録の前に直すための値（手順3-4-②）
+  exerciseId: string;
+  bw: boolean;
+  weight: number | null;
+  step: number;
+  repsText: string;
+  repsMin: number;
+  repsMax: number;
+  sets: number;
+  rest: string;
+  rir: string;
+};
 export type PlanView = {
-  items: {
-    name: string;
-    line: string; // 「60kg × 8〜12回 × 3セット」
-    sub: string; // 休憩と止めどころ
-    tags: string[];
-    reasons: string[];
-  }[];
+  items: MenuItemView[];
   cardio: { text: string; reason: string } | null;
   focus: string[];
   changes: { what: string; why: string }[];
@@ -33,6 +47,7 @@ export type PlanView = {
 export type RecoveryRow = { label: string; status: string; detail: string; reasons: string[] };
 export type CandidateView = {
   key: string; // 開始時刻（ISO）
+  endsAt: string; // 終わりの時刻（ISO）
   label: string; // 「12月25日（金） 18:00〜19:00」
   recommended: boolean;
   restText: string | null; // 早めの部分メニューで休ませる部位
@@ -52,6 +67,8 @@ export type ProposalView =
       nextGym: string | null; // もう入っている、次のジムの予定
       candidates: CandidateView[];
       fallback: { plan: PlanView; recovery: RecoveryRow[] }; // 候補が0件のとき
+      exercises: ExerciseOption[]; // 登録の前に選べる種目
+      defaults: ItemDefaults; // 足した種目の回数・セット数の初期値
       notes: string[];
       diet: boolean;
       references: { no: number; title: string; url: string | null }[];
@@ -103,13 +120,36 @@ export function changeWhy(c: Change, items: Item[]): string {
   return applied ? `${it.reason} ${c.why}` : c.why;
 }
 
-function planView(plan: Pick<Plan, "items" | "cardio" | "focus" | "changes">): PlanView {
+/** メニューを直すときに選べる種目（しまった種目は出さない） */
+export function exerciseOptions(exercises: MenuExercise[], keyOf: Map<string, string>): ExerciseOption[] {
+  return exercises
+    .filter((e) => !e.archived)
+    .map((e) => ({ id: e.id, name: keyOf.get(e.id) as string, type: e.recordType, step: e.step }))
+    .sort((a, b) => a.name.localeCompare(b.name, "ja"));
+}
+
+/** 足した種目の、回数・セット数などの初期値（目的で変わる） */
+export function itemDefaults(cfg: Settings): ItemDefaults {
+  const goal = goalParams(cfg);
+  return { repsMin: goal.reps.min, repsMax: goal.reps.max, sets: goal.sets.min, rest: `${goal.rest.min}〜${goal.rest.max}分`, rir: rirText(goal, 0) };
+}
+
+function planView(plan: Pick<Plan, "items" | "cardio" | "focus" | "changes">, input: MenuInput): PlanView {
   return {
     items: plan.items.map((it) => ({
       name: it.name,
       line: `${weightText(it)} × ${it.repsText} × ${it.sets}セット`,
       sub: `休憩${it.restText}／最後のセットは、${it.rirText}`,
       tags: [it.first && "初めて", it.light && "軽め", it.added && "代わり"].filter((t): t is string => !!t),
+      exerciseId: input.idOf.get(it.name) ?? "",
+      bw: it.bw,
+      weight: it.weight,
+      step: input.data.catalog[it.name]?.step || input.data.cfg.plateStep,
+      repsText: it.repsText,
+      ...repsRange(it.repsText),
+      sets: it.sets,
+      rest: it.restText,
+      rir: it.rirText,
       reasons: [it.reason, ...(it.setNote ? [`セット数：${it.setNote}`] : []), ...(it.adjust ?? []).map((a) => `調整：${a}`)],
     })),
     cardio: plan.cardio ? { text: plan.cardio.text, reason: plan.cardio.reason } : null,
@@ -154,13 +194,16 @@ export function toProposalView(p: MenuProposal | EmptyProposal, input: MenuInput
     nextGym: next ? `${range(next.startsAt as string, next.endsAt as string, tz)}　${next.title}` : null,
     candidates: p.candidates.map((c, i) => ({
       key: c.start.toISOString(),
+      endsAt: c.end.toISOString(),
       label: range(c.start, c.end, tz),
       recommended: i === p.recommended,
       restText: c.kind === "partial" ? c.blocked.map((g) => GROUP_LABEL[g]).join("・") : null,
-      plan: planView(c.plan as Plan),
+      plan: planView(c.plan as Plan, input),
       recovery: recoveryView(p, c.start, tz),
     })),
-    fallback: { plan: planView(p), recovery: recoveryView(p, now, tz) },
+    fallback: { plan: planView(p, input), recovery: recoveryView(p, now, tz) },
+    exercises: exerciseOptions(source.exercises, input.keyOf),
+    defaults: itemDefaults(input.data.cfg),
     notes: p.notes,
     diet: p.goal === "ダイエット",
     references: [],
