@@ -9,7 +9,7 @@
 // * 時刻のある予定とその前後30分に、筋トレの時間が少しでもかからないようにする（ちょうど接するのはよい）。
 //   前後30分はここで広げてから渡す。v1.8 の計算は日ごとに予定を選んでから広げるので、
 //   真夜中のすぐ前後の予定の30分を見落とすことがあるため
-// * 行ける曜日と時間帯は Availability で渡す。今は全員共通の初期値。手順3-5で本人の設定に切りかえる
+// * 行ける曜日と時間帯は Availability で渡す。本人の設定（手順3-5-①）がなければ初期値
 import { DEFAULT_AVAILABILITY, type Availability } from "./availability.ts";
 import type { MenuInput } from "./convert.ts";
 import { addDays, type CalendarRow } from "../calendar/entries.ts";

@@ -20,6 +20,7 @@ import { RECORD_TYPE_LABEL } from "../exercises/catalog.ts";
 import { EQUIPMENT_LABEL } from "../records/labels.ts";
 import { fromLocalInputs, toLocalInputs } from "../records/time.ts";
 import type { Equipment, WorkoutSet } from "../records/workout.ts";
+import { splitForEngine, type GymSchedule } from "../settings/schedule.ts";
 import type { Goal, Location, SessionMinutes } from "../settings/types.ts";
 
 export type MenuExercise = {
@@ -49,6 +50,7 @@ export type MenuSource = {
   timeZone: string;
   goal: Goal | null; // 初回設定がまだなら null
   sessionMinutes?: SessionMinutes | null; // 1回の時間。まだなら v1.8 と同じ90分
+  schedule?: GymSchedule | null; // 行ける曜日・時間帯・分け方。まだなら初期値
   location?: Location | null; // 場所（自宅用のメニューは手順3-5）
   exercises: MenuExercise[];
   sessions: MenuSession[];
@@ -188,6 +190,7 @@ export function toMenuInput(src: MenuSource): MenuInput {
   const cfg = defaultSettings();
   if (src.goal) cfg.goal = GOAL_FOR_ENGINE[src.goal];
   if (src.sessionMinutes) cfg.durationMin = src.sessionMinutes;
+  if (src.schedule) cfg.split = splitForEngine(src.schedule.split);
   return {
     data: { sessions, conds, catalog, cfg, timeZone: tz },
     extra: {

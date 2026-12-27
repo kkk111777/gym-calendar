@@ -12,6 +12,7 @@ import { fromLocalInputs, toLocalInputs } from "../records/time.ts";
 import { SET_COLUMNS, toSet } from "../records/workout.ts";
 import type { Goal, Location, SessionMinutes } from "../settings/types.ts";
 import { DEFAULT_AVAILABILITY, type Availability } from "./availability.ts";
+import { SCHEDULE_COLUMNS, scheduleFromRow, toAvailability } from "../settings/schedule.ts";
 import { buildMenuProposal, type MenuProposal, type Schedule } from "./candidates.ts";
 import { GOAL_FOR_ENGINE, engineKeys, toMenuInput, type MenuExercise, type MenuInput, type MenuSource } from "./convert.ts";
 import type { ExerciseOption, ItemDefaults } from "./draft.ts";
@@ -86,7 +87,7 @@ export async function loadMenuOptions(client: SupabaseClient): Promise<{ ok: tru
 
 export async function loadMenuSource(client: SupabaseClient, now = new Date()): Promise<{ ok: true; data: MenuSource } | { ok: false; code: string }> {
   try {
-    const profile = await client.from("profiles").select("timezone").maybeSingle();
+    const profile = await client.from("profiles").select(`timezone, ${SCHEDULE_COLUMNS}`).maybeSingle();
     if (profile.error) throw profile.error;
     const timeZone = validTimeZone(profile.data?.timezone);
     const since = addDays(toLocalInputs(now.toISOString(), timeZone).date, -RECENT_DAYS);
@@ -122,6 +123,7 @@ export async function loadMenuSource(client: SupabaseClient, now = new Date()): 
         timeZone,
         goal: (settings.data?.goal as Goal | undefined) ?? null,
         sessionMinutes: (settings.data?.session_minutes as SessionMinutes | undefined) ?? null,
+        schedule: scheduleFromRow(profile.data),
         location: (settings.data?.location as Location | undefined) ?? null,
         exercises: toMenuExercises(exercises, prefs),
         sessions: sessions.map((s) => ({
@@ -175,12 +177,12 @@ export type LoadedProposal = { proposal: MenuProposal | EmptyProposal; input: Me
 export async function loadMenuProposal(
   client: SupabaseClient,
   now = new Date(),
-  availability: Availability = DEFAULT_AVAILABILITY,
+  availability?: Availability, // 省略なら本人の設定、それもなければ初期値
 ): Promise<{ ok: true; data: LoadedProposal } | { ok: false; code: string }> {
   const source = await loadMenuSource(client, now);
   if (!source.ok) return source;
   const schedule = await loadSchedule(client, source.data.timeZone, now);
   if (!schedule.ok) return schedule;
   const input = toMenuInput(source.data);
-  return { ok: true, data: { proposal: buildMenuProposal(input, schedule.data, now, availability), input, source: source.data, schedule: schedule.data } };
+  return { ok: true, data: { proposal: buildMenuProposal(input, schedule.data, now, availability ?? (source.data.schedule ? toAvailability(source.data.schedule) : DEFAULT_AVAILABILITY)), input, source: source.data, schedule: schedule.data } };
 }

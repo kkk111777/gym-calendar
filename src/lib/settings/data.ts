@@ -1,6 +1,7 @@
 // 初回設定の答え（user_settings）を読む・保存する
 // RLS で自分の行しか見えない・足せない・直せない。消すことはできない（退会時に消える）。
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { SCHEDULE_COLUMNS, scheduleFromRow, scheduleToRow, type GymSchedule } from "./schedule.ts";
 import { fromRow, toRow, type SettingsAnswers } from "./types.ts";
 
 export type Result<T> = { ok: true; data: T } | { ok: false; code: string };
@@ -23,5 +24,18 @@ export async function saveSettings(client: SupabaseClient, a: SettingsAnswers): 
     .single();
   if (error || !data) return { ok: false, code: "save_failed" };
   const saved = fromRow(data);
+  return saved ? { ok: true, data: saved } : { ok: false, code: "save_failed" };
+}
+
+// ---- 行ける曜日・時間帯・分け方（手順3-5-①）。profiles の自分の行に保存する。まだなら data: null
+export async function fetchSchedule(client: SupabaseClient): Promise<Result<GymSchedule | null>> {
+  const { data, error } = await client.from("profiles").select(SCHEDULE_COLUMNS).maybeSingle();
+  if (error) return { ok: false, code: "load_failed" };
+  return { ok: true, data: scheduleFromRow(data as Record<string, unknown> | null) };
+}
+
+export async function saveSchedule(client: SupabaseClient, userId: string, s: GymSchedule): Promise<Result<GymSchedule>> {
+  const { data, error } = await client.from("profiles").update(scheduleToRow(s)).eq("id", userId).select(SCHEDULE_COLUMNS).maybeSingle();
+  const saved = error ? null : scheduleFromRow(data as Record<string, unknown> | null);
   return saved ? { ok: true, data: saved } : { ok: false, code: "save_failed" };
 }

@@ -1,6 +1,6 @@
 // 行ける曜日と時間帯（フェーズ3 手順3-3）。
-// 今は全員共通の初期値（v1.8 と同じ：毎日、平日 18:00〜22:00、土日 9:00〜21:00）。
-// 手順3-5で設定画面を作ったら、load.ts の loadMenuProposal に本人の設定を渡すだけで切りかわる。
+// ここは初期値（v1.8 と同じ：毎日、平日 18:00〜22:00、土日 9:00〜21:00）。
+// 本人の設定（手順3-5-①、settings/schedule.ts）があれば、load.ts がそちらを使う。
 import { defaultSettings } from "../engine/config.ts";
 import type { Settings } from "../engine/settings.ts";
 

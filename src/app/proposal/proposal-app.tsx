@@ -77,7 +77,7 @@ function Proposal({ view }: { view: ProposalView }) {
           </p>
         )}
         {view.candidates.length === 0 ? (
-          <Notice>空いている日時が見つかりませんでした。カレンダーの「空いていない時間」やジムの予定を見直してください。下のメニューは、回復の目安の日に行く場合の例です。</Notice>
+          <Notice>空いている日時が見つかりませんでした。カレンダーの「空いていない時間」やジムの予定、下の「行ける曜日・時間を変える」を見直してください。下のメニューは、回復の目安の日に行く場合の例です。</Notice>
         ) : (
           <fieldset className="space-y-2">
             <legend className="sr-only">行く日時を選ぶ</legend>
@@ -100,7 +100,10 @@ function Proposal({ view }: { view: ProposalView }) {
             })}
           </fieldset>
         )}
-        <p className={SUB}>今は、平日18:00〜22:00と土日9:00〜21:00から探しています（この時間帯は、あとで変えられるようにします）。</p>
+        <p className={SUB}>探している曜日と時間：{view.schedule}</p>
+        <Link href="/setup/schedule" className="flex min-h-11 items-center text-sm font-bold text-emerald-700 underline dark:text-emerald-400">
+          ⚙ 行ける曜日・時間を変える →
+        </Link>
         <Link href="/calendar" className="inline-flex min-h-11 items-center text-sm font-bold text-emerald-700 underline dark:text-emerald-400">
           カレンダーを見る →
         </Link>
@@ -193,6 +196,7 @@ function Proposal({ view }: { view: ProposalView }) {
             </li>
           ))}
         </ul>
+        {recovery.length === 0 && <p className="text-sm">今回鍛える部位は、まだ記録がないので、回復の目安はありません。</p>}
         <p className={SUB}>回復の時間は推定で、正確に予測できるものではありません。</p>
       </Card>
 

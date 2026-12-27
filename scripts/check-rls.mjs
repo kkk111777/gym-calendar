@@ -47,7 +47,8 @@ import {
 import { deleteBodyRecord, saveBodyRecord, updateBodyProfile } from "../src/lib/body/data.ts";
 import { deleteConditionLog, fetchConditionLogs, fetchLastSleep, saveConditionLog } from "../src/lib/condition/data.ts";
 import { deleteActivity, fetchActivities, saveActivity } from "../src/lib/activity/data.ts";
-import { fetchSettings, saveSettings } from "../src/lib/settings/data.ts";
+import { fetchSettings, saveSettings, fetchSchedule, saveSchedule } from "../src/lib/settings/data.ts";
+import { SCHEDULE_COLUMNS } from "../src/lib/settings/schedule.ts";
 import {
   createOwnExercise,
   deleteOwnExercise,
@@ -142,6 +143,7 @@ const pastSessions = []; // アカウント1が作った過去の回（後で消
 const body = { day: "2000-02-01", profiles: {} }; // 手順9-3のテスト用（後で消す・元に戻す）
 const condIds = { c1: [], c2: [] }; // 手順9-4のテストで作った体調（後で消す）
 const actIds = { c1: [], c2: [] }; // 手順9-5のテストで作った運動記録（後で消す）
+const scheduleBackup = { saved: false, row: null }; // 手順3-5-①：アカウント2の行ける日の設定（後で元に戻す）
 const settingsBackup = { saved: false, row: null }; // 手順10：アカウント2の設定（後で元に戻す）
 const ownIds = { c1: [], c2: [] }; // 種目の追加A：テストで作った自分の種目（後で消す）
 const cal = { c1Events: [], c1Series: [], c2Events: [], c2Sessions: [] }; // フェーズ2：テストで作った予定・記録（後で消す）
@@ -1525,6 +1527,38 @@ async function main() {
     check(del.ok && gone.data?.length === 0, "予定を消すと、メニューも消える");
   }
 
+  console.log("\n[23] 行ける日の設定（フェーズ3 手順3-5-①）");
+  {
+    const uid = body.u2;
+    const before = await c2.from("profiles").select(SCHEDULE_COLUMNS).eq("id", uid).single();
+    check(!before.error, "（準備）アカウント2の今の設定を読める", before.error?.message);
+    if (!before.error) {
+      scheduleBackup.row = before.data;
+      scheduleBackup.saved = true;
+      const s = { days: [1, 3, 6], weekday: { from: 1140, to: 1440 }, weekend: { from: 480, to: 720 }, split: "upper_lower" };
+      const r = await saveSchedule(c2, uid, s);
+      const f = await fetchSchedule(c2);
+      check(r.ok && f.ok && JSON.stringify(f.data) === JSON.stringify(s), "保存して、同じ内容を読める", r.ok ? "" : r.code);
+      const src = await loadMenuSource(c2);
+      check(src.ok && JSON.stringify(src.data.schedule) === JSON.stringify(s), "提案の計算に、本人の設定が渡る");
+      const inp = await loadMenuInput(c2);
+      check(inp.ok && inp.data.data.cfg.split === "上下交互", "分け方も計算に渡る");
+      const bad = async (row) => !!(await c2.from("profiles").update(row).eq("id", uid)).error;
+      check(await bad({ gym_days: [] }), "曜日が0個は止まる");
+      check(await bad({ gym_days: [7] }), "ない曜日は止まる");
+      check(await bad({ gym_weekday_from: 1200, gym_weekday_to: 1200 }), "始まりと終わりが同じは止まる");
+      check(await bad({ gym_weekend_to: 1470 }), "24:00 より後は止まる");
+      check(await bad({ gym_split: "x" }), "ない分け方は止まる");
+      check(await bad({ gym_split: null }), "半分だけの設定は止まる");
+      check(blocked(await c1.from("profiles").select("gym_days").eq("id", uid)), "アカウント1：他人の設定を見られない");
+      check(blocked(await c1.from("profiles").update({ gym_split: "full" }).eq("id", uid).select("id")), "アカウント1：他人の設定を直せない");
+      check(!(await saveSchedule(c1, uid, s)).ok, "アカウント1：保存の部品を使っても他人の設定は直せない");
+      check(blocked(await anon.from("profiles").select("gym_days")), "未ログイン：設定を見られない");
+      const still = await fetchSchedule(c2);
+      check(still.ok && JSON.stringify(still.data) === JSON.stringify(s), "アカウント2の設定は変わっていない");
+    }
+  }
+
   console.log("\n[9] アカウント1の記録が無事か");
   const checks = [
     ["exercises", made.exercise, (r) => r.name === tag && r.equipment === "dumbbell" && r.archived_at === null],
@@ -1617,6 +1651,12 @@ async function cleanup() {
         `profiles（アカウント${n}）：設定を元に戻した`,
       );
     }
+  }
+  // 手順3-5-①：アカウント2の行ける日の設定を元に戻す
+  if (scheduleBackup.saved && body.u2) {
+    await c2.from("profiles").update(scheduleBackup.row).eq("id", body.u2);
+    const now = await c2.from("profiles").select(SCHEDULE_COLUMNS).eq("id", body.u2).single();
+    check(JSON.stringify(now.data) === JSON.stringify(scheduleBackup.row), "行ける日の設定（アカウント2）：元に戻した");
   }
   // 手順10：アカウント2の設定を元に戻す（消すことはできない決まりなので、元が「なし」なら残る）
   if (settingsBackup.saved && body.u2) {

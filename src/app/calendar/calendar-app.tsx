@@ -468,7 +468,7 @@ function Calendar({ timeZone, initialDate }: Props) {
         </div>
       )}
 
-      <div className="relative rounded-xl bg-white p-2 text-zinc-900 shadow-sm sm:p-3">
+      <div className="relative rounded-xl bg-white p-2 text-zinc-900 shadow-sm max-md:[&_.fc-toolbar-title]:whitespace-nowrap max-md:[&_.fc-toolbar-title]:text-base! max-md:[&_.fc-toolbar-title]:font-bold sm:p-3">
         {view === null ? (
           <p className="py-20 text-center text-zinc-500">読み込み中…</p>
         ) : (
@@ -488,7 +488,7 @@ function Calendar({ timeZone, initialDate }: Props) {
             moreLinkText={(n) => `ほか${n}件`}
             eventTimeFormat={{ hour: "2-digit", minute: "2-digit", hour12: false }}
             slotLabelFormat={{ hour: "2-digit", minute: "2-digit", hour12: false }}
-            views={{ timeGridWeek: { dayHeaderContent: weekHeader } }}
+            views={{ timeGridWeek: { titleFormat: { month: "short", day: "numeric" }, dayHeaderContent: weekHeader } }}
             events={events}
             datesSet={onDatesSet}
             eventClick={onEventClick}

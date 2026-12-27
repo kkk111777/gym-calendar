@@ -19,7 +19,7 @@ export default function Home() {
           テスト版
         </p>
         <p className="mt-4 text-base leading-7 text-zinc-600 dark:text-zinc-300">
-          記録から、次のジムの日とメニューを提案するアプリ（準備中）
+          記録から、次のジムの日とメニューを提案するアプリ
         </p>
         <div className="mt-6">
           <Suspense fallback={<p className="text-sm text-zinc-500">読み込み中…</p>}>
@@ -146,6 +146,12 @@ async function AccountArea() {
           ⚙ 設定（5つの質問の答えを直す）
         </Link>
       )}
+      <Link
+        href="/setup/schedule"
+        className="flex min-h-12 items-center justify-center rounded-xl border border-zinc-300 px-4 text-sm font-bold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+      >
+        ⚙ 行ける日の設定（曜日・時間・分け方）
+      </Link>
       <p className="text-sm break-all text-zinc-700 dark:text-zinc-200">
         <span className="font-bold">{data.claims.email}</span> でログイン中
       </p>

@@ -117,7 +117,7 @@ export function SetupApp({ initial }: { initial: SettingsAnswers | null }) {
         </div>
         <AnswerList answers={screen.saved} />
         <p className="text-sm leading-6 text-zinc-600 dark:text-zinc-300">
-          この答えをもとにメニューを提案する機能は、これから作ります（準備中）。
+          この答えと筋トレの記録をもとに、次のジムの日とメニューを提案します。
         </p>
         <Link href="/" className="flex min-h-12 items-center justify-center rounded-xl bg-emerald-600 px-4 font-bold text-white hover:bg-emerald-700">
           ホームへ

@@ -10,12 +10,14 @@ import type { CalendarRow } from "../calendar/entries.ts";
 import { GROUP_LABEL, goalParams } from "../engine/config.ts";
 import type { Settings } from "../engine/settings.ts";
 import type { Change, Plan } from "../engine/adapt.ts";
+import { exerciseSide } from "../engine/model.ts";
 import type { EmptyProposal } from "../engine/proposal.ts";
 import { rirText, weightText, type Item } from "../engine/progression.ts";
 import { REFERENCES } from "../engine/references.ts";
 import { formatDuration } from "../exercises/catalog.ts";
 import { formatClock, formatDay } from "../records/time.ts";
 import type { WorkoutSet } from "../records/workout.ts";
+import { DEFAULT_SCHEDULE, scheduleText } from "../settings/schedule.ts";
 import type { MenuProposal } from "./candidates.ts";
 import { repsRange, type ExerciseOption, type ItemDefaults } from "./draft.ts";
 import type { MenuExercise, MenuInput, MenuSource } from "./convert.ts";
@@ -64,7 +66,8 @@ export type ProposalView =
       last: { label: string; exercises: { name: string; text: string; unusual: boolean }[] };
       ready: { label: string; reasons: string[] };
       earliest: string;
-      nextGym: string | null; // もう入っている、次のジムの予定
+      nextGym: string | null;
+      schedule: string; // 候補を探す曜日と時間帯 // もう入っている、次のジムの予定
       candidates: CandidateView[];
       fallback: { plan: PlanView; recovery: RecoveryRow[] }; // 候補が0件のとき
       exercises: ExerciseOption[]; // 登録の前に選べる種目
@@ -134,7 +137,14 @@ export function itemDefaults(cfg: Settings): ItemDefaults {
   return { repsMin: goal.reps.min, repsMax: goal.reps.max, sets: goal.sets.min, rest: `${goal.rest.min}〜${goal.rest.max}分`, rir: rirText(goal, 0) };
 }
 
-function planView(plan: Pick<Plan, "items" | "cardio" | "focus" | "changes">, input: MenuInput): PlanView {
+/** 上下交互で、今回と反対側の種目を外した理由。計算の文（v1.8）は「今のメニューに入っていない」で事実とずれるため、画面でだけ言いかえる */
+function otherSideWhy(c: Change, side: string | null, input: MenuInput): string | null {
+  if (!c.what.startsWith("外した：") || (side !== "上半身" && side !== "下半身")) return null;
+  const def = input.data.catalog[c.what.slice("外した：".length)];
+  return def && exerciseSide(def) !== side ? `今回は${side}の日なので、反対側の種目は休みます。次の回でまた候補になります。` : null;
+}
+
+function planView(plan: Pick<Plan, "items" | "cardio" | "focus" | "changes">, side: string | null, input: MenuInput): PlanView {
   return {
     items: plan.items.map((it) => ({
       name: it.name,
@@ -154,7 +164,7 @@ function planView(plan: Pick<Plan, "items" | "cardio" | "focus" | "changes">, in
     })),
     cardio: plan.cardio ? { text: plan.cardio.text, reason: plan.cardio.reason } : null,
     focus: plan.focus,
-    changes: plan.changes.map((c) => ({ what: c.what, why: changeWhy(c, plan.items) })),
+    changes: plan.changes.map((c) => ({ what: c.what, why: otherSideWhy(c, side, input) ?? changeWhy(c, plan.items) })),
   };
 }
 
@@ -191,6 +201,7 @@ export function toProposalView(p: MenuProposal | EmptyProposal, input: MenuInput
     last: { label: last?.endedAt ? when(last.endedAt, tz) : "", exercises: last ? lastExercises(last.sets, input) : [] },
     ready: { label: p.ready.label, reasons: p.ready.reasons },
     earliest: when(p.earliest, tz),
+    schedule: scheduleText(source.schedule ?? DEFAULT_SCHEDULE),
     nextGym: next ? `${range(next.startsAt as string, next.endsAt as string, tz)}　${next.title}` : null,
     candidates: p.candidates.map((c, i) => ({
       key: c.start.toISOString(),
@@ -198,10 +209,10 @@ export function toProposalView(p: MenuProposal | EmptyProposal, input: MenuInput
       label: range(c.start, c.end, tz),
       recommended: i === p.recommended,
       restText: c.kind === "partial" ? c.blocked.map((g) => GROUP_LABEL[g]).join("・") : null,
-      plan: planView(c.plan as Plan, input),
+      plan: planView(c.plan as Plan, p.side, input),
       recovery: recoveryView(p, c.start, tz),
     })),
-    fallback: { plan: planView(p, input), recovery: recoveryView(p, now, tz) },
+    fallback: { plan: planView(p, p.side, input), recovery: recoveryView(p, now, tz) },
     exercises: exerciseOptions(source.exercises, input.keyOf),
     defaults: itemDefaults(input.data.cfg),
     notes: p.notes,
