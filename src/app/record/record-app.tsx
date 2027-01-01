@@ -27,6 +27,7 @@ import {
   WEIGHT_STEP_CHOICES,
   type RecordType,
 } from "@/lib/exercises/catalog";
+import { ExerciseGuide } from "@/app/guide/exercise-guide";
 import { withPreference, type ExerciseItem } from "@/lib/exercises/items";
 import type { ConditionLog } from "@/lib/condition/data";
 import { ConditionForm } from "../condition/condition-form";
@@ -827,6 +828,8 @@ export function ExercisePanel({
         {showSettings && (
           <ExerciseSettings exercise={exercise} onClose={() => setShowSettings(false)} onChanged={onExerciseChanged} />
         )}
+
+        <ExerciseGuide key={exercise.id} exerciseId={exercise.id} name={exercise.name} />
 
         {/* 前回の記録（セットごと） */}
         <div className="mt-3 rounded-lg bg-zinc-50 p-3 text-sm dark:bg-zinc-800">

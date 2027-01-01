@@ -1,6 +1,7 @@
 "use client";
 // 提案を見る画面（手順3-4-①）。候補を選ぶと、その日時のメニューと回復に切りかわる。「登録へ進む」で RegisterPanel に切りかわる
 import Link from "next/link";
+import { ExerciseGuide } from "@/app/guide/exercise-guide";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { CandidateView, ProposalView } from "@/lib/menu/view";
@@ -133,6 +134,7 @@ function Proposal({ view }: { view: ProposalView }) {
               </p>
               <p className="mt-1">{it.line}</p>
               <p className={SUB}>{it.sub}</p>
+              <ExerciseGuide exerciseId={it.exerciseId} name={it.name} />
               <Why reasons={it.reasons} />
             </li>
           ))}

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { ExerciseGuide } from "@/app/guide/exercise-guide";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { Suspense } from "react";
@@ -85,6 +86,7 @@ async function MenuLoader({ params }: { params: Promise<{ id: string }> }) {
                 {it.rir && `／最後のセットは、${it.rir}`}
               </p>
               {changed === "edited" && <p className={SUB}>もとの提案：{originLine(it)}</p>}
+              <ExerciseGuide exerciseId={it.exerciseId} name={it.name} />
               {it.reasons.length > 0 && <Why reasons={changed ? ["下の理由は、もとの提案についてのものです。", ...it.reasons] : it.reasons} />}
             </li>
             );
