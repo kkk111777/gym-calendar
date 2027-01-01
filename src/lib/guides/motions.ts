@@ -1,23 +1,17 @@
 // 種目ごとの動き。t＝0 が開始姿勢、1 が終了姿勢。途中の姿勢も同じ計算で出る
-import { LEN, VIEW, along, arm, back, blob, box, circle, floor, head, leg, line, mix, mixPt, move, muscle, pt, torso, type Frame, type Pt, type Shape } from "./figure.ts";
+import { LOWER } from "./motions-lower.ts";
+import { UPPER } from "./motions-upper.ts";
+import { LEN, VIEW, along, arm, back, blob, box, circle, floor, head, leg, line, mix, mixPt, move, muscle, pt, standing, torso, type Frame, type Pt, type Shape } from "./figure.ts";
 
 export type Motion = { views: { label: string; frame: (t: number) => Frame }[] };
 
 const ANKLE_Y = VIEW.floor - 11;
 
-/** 立って行う種目の下半身と体幹：足首から上へ、すね・太もも・体幹の傾きで積み上げる */
-function standing(x: number, a: { shank: number; thigh: number; torso: number }) {
-  const ankle = pt(x, ANKLE_Y);
-  const knee = move(ankle, a.shank, LEN.shank);
-  const hip = move(knee, a.thigh, LEN.thigh);
-  const shoulder = move(hip, a.torso, LEN.torso);
-  return { ankle, knee, hip, shoulder };
-}
 const farLeg = (b: { ankle: Pt; knee: Pt; hip: Pt }) => leg(back(b.ankle), back(b.knee), back(b.hip), "far");
 
 function gobletSquat(t: number): Frame {
   const lean = mix(2, 26, t);
-  const b = standing(138, { shank: mix(3, 31, t), thigh: mix(-3, -84, t), torso: lean });
+  const b = standing(pt(138, ANKLE_Y), { shank: mix(3, 31, t), thigh: mix(-3, -84, t), torso: lean });
   // ダンベルは、胸の前でたてに持つ（体幹と一緒に動き、ほぼまっすぐのまま）
   const chest = move(b.hip, lean, LEN.torso * 0.86);
   const c = move(chest, lean + 90, 28);
@@ -36,7 +30,7 @@ function gobletSquat(t: number): Frame {
       ...far.shapes,
       ...head(b.shoulder, lean * 0.45),
       torso(b.hip, b.shoulder),
-      muscle(b.hip, b.shoulder, "core", "secondary"),
+      muscle(b.hip, b.shoulder, "abs", "secondary"),
       ...leg(b.ankle, b.knee, b.hip, "body"),
       muscle(b.knee, b.hip, "hams", "secondary"),
       muscle(b.knee, b.hip, "quads", "primary"),
@@ -51,7 +45,7 @@ function gobletSquat(t: number): Frame {
 
 function romanianDeadlift(t: number): Frame {
   const lean = mix(2, 76, t);
-  const b = standing(140, { shank: mix(4, 0, t), thigh: mix(-4, -27, t), torso: lean });
+  const b = standing(pt(140, ANKLE_Y), { shank: mix(4, 0, t), thigh: mix(-4, -27, t), torso: lean });
   // バーは脚のすぐ前を通る。腕は伸ばしたまま
   const reach = LEN.upperArm + LEN.forearm - 0.01;
   const front = (y: number) => {
@@ -93,7 +87,7 @@ function latPulldownSide(t: number): Frame {
   const lean = mix(-4, -14, t);
   const shoulder = move(hip, lean, LEN.torso);
   const hand = mixPt(pt(137, 69), pt(128, 69 + TRAVEL), t);
-  const near = arm(shoulder, hand, "body", 0.94, "secondary");
+  const near = arm(shoulder, hand, "body", 0.94, { mid: "secondary" });
   const far = arm(back(shoulder), pt(hand.x + 5, hand.y - 2), "far", 0.94);
   const lift = TRAVEL * t;
   const pulley = pt(132, 22);
@@ -138,7 +132,7 @@ function latPulldownBack(t: number): Frame {
   };
   const [L, R] = [side(-1), side(1)];
   const both = (ps: number[][]) => blob([...ps.map(([x, y]) => pt(cx + x, y)), ...ps.slice().reverse().filter(([x]) => x !== 0).map(([x, y]) => pt(cx - x, y))]);
-  const wing = (k: 1 | -1): Shape => ({ k: "path", tone: "primary", d: blob([[27, sy + 13], [27, sy + 28], [19, sy + 49], [7, 198], [4, 180], [9, sy + 30], [17, sy + 17]].map(([x, y]) => pt(cx + x * k, y))) });
+  const wing = (k: 1 | -1): Shape => ({ k: "path", tone: "primary", muscle: "lats", d: blob([[27, sy + 13], [27, sy + 28], [19, sy + 49], [7, 198], [4, 180], [9, sy + 30], [17, sy + 17]].map(([x, y]) => pt(cx + x * k, y))) });
   return {
     bones: { upperArmR: [R.shoulder, R.elbow], forearmR: [R.elbow, R.hand], upperArmL: [L.shoulder, L.elbow], forearmL: [L.elbow, L.hand] },
     shapes: [
@@ -159,7 +153,7 @@ function latPulldownBack(t: number): Frame {
       { k: "path", tone: "body", d: both([[0, sy - 14], [9, sy - 11], [26, sy - 7], [33, sy + 3], [29, sy + 22], [22, sy + 46], [21, 188], [27, 206], [25, 219], [0, 221]]) },
       wing(-1),
       wing(1),
-      { k: "path", tone: "secondary", d: both([[0, sy - 2], [12, sy + 8], [6, sy + 24], [0, sy + 42]]) },
+      { k: "path", tone: "secondary", muscle: "midback", d: both([[0, sy - 2], [12, sy + 8], [6, sy + 24], [0, sy + 42]]) },
       box(cx - 34, 217, 68, 11, "pad"),
       { k: "path", tone: "body", d: both([[0, sy - 34], [8, sy - 30], [8, sy - 18], [15, sy - 8], [0, sy - 4]]) },
       { k: "path", tone: "hair", d: both([[0, sy - 57], [10, sy - 53], [14, sy - 41], [12, sy - 28], [6, sy - 22], [0, sy - 21]]) },
@@ -170,6 +164,8 @@ function latPulldownBack(t: number): Frame {
 }
 
 export const MOTIONS = {
+  ...UPPER,
+  ...LOWER,
   gobletSquat: { views: [{ label: "横から", frame: gobletSquat }] },
   romanianDeadlift: { views: [{ label: "横から", frame: romanianDeadlift }] },
   latPulldown: { views: [{ label: "横から", frame: latPulldownSide }, { label: "後ろから", frame: latPulldownBack }] },
