@@ -1,7 +1,8 @@
 // 種目ごとの動き。t＝0 が開始姿勢、1 が終了姿勢。途中の姿勢も同じ計算で出る
+import { MORE } from "./motions-more.ts";
 import { LOWER } from "./motions-lower.ts";
 import { UPPER } from "./motions-upper.ts";
-import { LEN, VIEW, along, arm, back, blob, box, circle, floor, head, leg, line, mix, mixPt, move, muscle, pt, standing, torso, type Frame, type Pt, type Shape } from "./figure.ts";
+import { LEN, VIEW, along, arm, back, blob, box, circle, dumbbellEnd, floor, head, leg, line, mix, mixPt, move, muscle, pt, standing, torso, type Frame, type Pt, type Shape } from "./figure.ts";
 
 export type Motion = { views: { label: string; frame: (t: number) => Frame }[] };
 
@@ -43,7 +44,7 @@ function gobletSquat(t: number): Frame {
   };
 }
 
-function romanianDeadlift(t: number): Frame {
+function romanianDeadlift(t: number, dumbbells = false): Frame {
   const lean = mix(2, 76, t);
   const b = standing(pt(140, ANKLE_Y), { shank: mix(4, 0, t), thigh: mix(-4, -27, t), torso: lean });
   // バーは脚のすぐ前を通る。腕は伸ばしたまま
@@ -71,7 +72,7 @@ function romanianDeadlift(t: number): Frame {
       ...leg(b.ankle, b.knee, b.hip, "body"),
       muscle(b.knee, b.hip, "hams", "primary"),
       muscle(b.hip, b.shoulder, "glutes", "primary"),
-      circle(bar, 27, "plate"),
+      ...(dumbbells ? dumbbellEnd(near.hand) : [circle(bar, 27, "plate")]),
       ...near.shapes,
       circle(bar, 5, "metal"),
     ],
@@ -166,8 +167,10 @@ function latPulldownBack(t: number): Frame {
 export const MOTIONS = {
   ...UPPER,
   ...LOWER,
+  ...MORE,
   gobletSquat: { views: [{ label: "横から", frame: gobletSquat }] },
-  romanianDeadlift: { views: [{ label: "横から", frame: romanianDeadlift }] },
+  romanianDeadlift: { views: [{ label: "横から", frame: (t: number) => romanianDeadlift(t) }] },
+  dumbbellRomanianDeadlift: { views: [{ label: "横から", frame: (t: number) => romanianDeadlift(t, true) }] },
   latPulldown: { views: [{ label: "横から", frame: latPulldownSide }, { label: "後ろから", frame: latPulldownBack }] },
 } satisfies Record<string, Motion>;
 export type MotionKey = keyof typeof MOTIONS;

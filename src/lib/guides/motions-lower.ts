@@ -155,13 +155,14 @@ function legPress(t: number): Frame {
 }
 
 /** 前後に足を開く種目。手前の脚が前、奥の脚がうしろ */
-function split(hip: Pt, lean: number, front: { ankle: Pt; foot?: number }, rear: { ankle: Pt; foot: number }, behind: Shape[] = []): Frame {
+function split(hip: Pt, lean: number, front: { ankle: Pt; foot?: number }, rear: { ankle: Pt; foot: number }, behind: Shape[] = [], load = true): Frame {
   const shoulder = move(hip, lean, LEN.torso);
   const f = kneeOf(hip, front.ankle, "right");
   const r = kneeOf(hip, rear.ankle, "right");
   const hang = pt(shoulder.x + 2, shoulder.y + REACH - 1);
-  const near = arm(shoulder, hang, "body", 1, {}, "left");
-  const far = arm(back(shoulder), pt(hang.x + 9, hang.y - 3), "far", 1, {}, "left");
+  // ダンベルなしのときは、手を腰に当てる
+  const near = load ? arm(shoulder, hang, "body", 1, {}, "left") : arm(shoulder, off(hip, lean, 12, 10), "body", 0.9, {}, "left");
+  const far = load ? arm(back(shoulder), pt(hang.x + 9, hang.y - 3), "far", 1, {}, "left") : arm(back(shoulder), off(hip, lean, 12, 18), "far", 0.9, {}, "left");
   return {
     bones: { ...bones({ ...f, hip, shoulder }, near), rearShank: [r.ankle, r.knee], rearThigh: [r.knee, hip] },
     shapes: [
@@ -176,7 +177,7 @@ function split(hip: Pt, lean: number, front: { ankle: Pt; foot?: number }, rear:
       muscle(f.knee, hip, "hams", "secondary"),
       muscle(f.knee, hip, "quads", "primary"),
       muscle(hip, shoulder, "glutes", "primary"),
-      ...dumbbell(near.hand),
+      ...(load ? dumbbell(near.hand) : []),
       ...near.shapes,
     ],
   };
@@ -189,7 +190,7 @@ const bulgarianSquat = (t: number): Frame =>
     box(30, 214, 66, 11, "pad"),
   ]);
 
-function lunge(t: number): Frame {
+function lunge(t: number, load = true): Frame {
   const step = smooth(t / 0.65);
   const down = smooth((t - 0.2) / 0.8);
   return split(
@@ -197,6 +198,8 @@ function lunge(t: number): Frame {
     mix(2, 6, t),
     { ankle: pt(mix(124, 196, step), ANKLE_Y - 12 * Math.sin(Math.PI * step)) },
     { ankle: pt(mix(118, 102, smooth(t)), mix(ANKLE_Y, 244, smooth(t))), foot: mix(0, 50, smooth(t)) },
+    [],
+    load,
   );
 }
 
@@ -314,7 +317,8 @@ export const LOWER = {
   legCurl: { views: [{ label: "横から", frame: legCurl }] },
   legPress: { views: [{ label: "横から", frame: legPress }] },
   bulgarianSquat: { views: [{ label: "横から", frame: bulgarianSquat }] },
-  lunge: { views: [{ label: "横から", frame: lunge }] },
+  lunge: { views: [{ label: "横から", frame: (t: number) => lunge(t) }] },
+  bodyweightLunge: { views: [{ label: "横から", frame: (t: number) => lunge(t, false) }] },
   hipThrust: { views: [{ label: "横から", frame: hipThrust }] },
   hipLift: { views: [{ label: "横から", frame: hipLift }] },
   backExtension: { views: [{ label: "台で（ジム）", frame: backExtensionBench }, { label: "床で（自宅）", frame: backExtensionFloor }] },

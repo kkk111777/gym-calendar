@@ -22,17 +22,19 @@ console.log("[1] 種目との照合");
 const dir = new URL("../supabase/migrations/", import.meta.url);
 const sql = fs.readdirSync(dir).map((f) => fs.readFileSync(new URL(f, dir), "utf8")).join("\n");
 const seeded = [...sql.matchAll(/'00000000-0000-4000-8000-(\d{12})',\s*null,\s*'([^']+)',\s*'([^']+)'/g)].map((m) => [Number(m[1]), m[2], m[3]]).sort((a, b) => a[0] - b[0]);
+// あとから名前を変えた種目は、新しい名前で比べる
+for (const m of sql.matchAll(/update public\.exercises\s+set name = '([^']+)'\s+where id = '00000000-0000-4000-8000-(\d{12})'/g)) seeded.find((x) => x[0] === Number(m[2]))[1] = m[1];
 check(seeded.length > 0 && same(seeded, COVERAGE.map(([n, name, eq]) => [n, name, eq])), `対応表が、SQL の共通の種目（${seeded.length}種目）と全部同じ`);
 check(unique(COVERAGE.map((c) => c[0])) && unique(COVERAGE.map((c) => `${c[1]}/${c[2]}`)), "番号と「名前＋器具」に重なりがない");
 check(same(COVERAGE.filter((c) => c[3] === "done").map((c) => exerciseId(c[0])).sort(), [...GUIDE_IDS].sort()), "「済み」の種目と、説明のある種目が同じ");
 check(Object.keys(VIDEOS).every((id) => GUIDE_IDS.includes(id)), "動画だけあって説明がない種目はない");
 
 console.log("\n[2] 未登録の種目でもエラーにならない");
-check([exerciseId(10), crypto.randomUUID(), "", null, undefined, "toString", "__proto__"].every((x) => guideFor(x) === null), "未登録・自分の種目・空・変な文字は null");
+check([exerciseId(999), crypto.randomUUID(), "", null, undefined, "toString", "__proto__"].every((x) => guideFor(x) === null), "未登録・自分の種目・空・変な文字は null");
 
 console.log("\n[3] 説明と動画");
 // 動画の題名に、同じ種目の別の呼び名が使われているもの
-const ALSO = { インクラインダンベルプレス: "インクライン・ダンベル", ダンベルベンチプレス: "ダンベルプレス", シーテッドロー: "ケーブルローイング", バーベルロウ: "ベントオーバーロ" };
+const ALSO = { インクラインダンベルプレス: "インクライン・ダンベル", ダンベルベンチプレス: "ダンベルプレス", シーテッドロー: "ケーブルローイング", バーベルロウ: "ベントオーバーロ", ワンハンドダンベルロウ: "ロウイング|ワンハンドローイング", ケーブルトライセプスプレスダウン: "プレスダウン", ダンベルルーマニアンデッドリフト: "ルーマニアンデッドリフト】", ダンベルフロアプレス: "床で行うダンベルプレス", マシンロー: "ローロー", アシスト懸垂: "アシストチンニング", リアデルトフライ: "リアデルトマシン", ケーブルカール: "ケーブルアームカール", トライセプスエクステンション: "フレンチプレス", アダクション: "アダクター", アブダクション: "ヒップアブダクション", アブドミナルクランチ: "アブドミナルマシン", インクラインベンチプレス: "インクラインプレス" };
 for (const id of GUIDE_IDS) {
   const g = guideFor(id);
   const name = COVERAGE.find((c) => exerciseId(c[0]) === id)[1];
@@ -49,7 +51,7 @@ for (const id of GUIDE_IDS) {
   check(g.primary.every((m) => map.some((s) => s.muscle === m && s.tone === "primary")) && g.secondary.every((m) => map.some((s) => s.muscle === m && s.tone === "secondary")), `${name}：体の図に、全部の筋肉の色が出る`);
   check(g.sources.every((s) => s.url.startsWith("https://") && s.publisher && /^\d{4}-\d\d-\d\d$/.test(s.checkedOn)), `${name}：出典の URL と確かめた日がある`);
   check(g.videos.length >= 1 && g.videos.length <= 2 && unique(g.videos.map((v) => v.youtubeId)), `${name}：動画は1〜2本`);
-  check(g.videos.every((v) => /^[\w-]{11}$/.test(v.youtubeId) && (v.title.includes(name) || (ALSO[name] && v.title.includes(ALSO[name]))) && v.channel && v.startSec >= 0 && v.startSec < v.seconds), `${name}：動画の ID・題名・開始位置が正しい`);
+  check(g.videos.every((v) => /^[\w-]{11}$/.test(v.youtubeId) && (v.title.includes(name) || (ALSO[name] && ALSO[name].split("|").some((s) => v.title.includes(s)))) && v.channel && v.startSec >= 0 && v.startSec < v.seconds), `${name}：動画の ID・題名・開始位置が正しい`);
 }
 const [v] = VIDEOS[exerciseId(8)];
 check(videoUrl(v) === "https://www.youtube.com/watch?v=f6lTsNciuDU&t=32s" && videoUrl({ ...v, startSec: 0 }) === "https://www.youtube.com/watch?v=f6lTsNciuDU", "リンクは YouTube の公式ページで、開始位置つき");
@@ -72,6 +74,8 @@ for (const [key, m] of Object.entries(MOTIONS)) {
 }
 const g = guideFor(exerciseId(25)); // 下り2秒・止まる0.5秒・上り1.5秒・止まる0.5秒
 check(poseAt(g, 0).t === 0 && poseAt(g, 2.2).t === 1 && poseAt(g, 4.2).t === 0 && Math.abs(poseAt(g, 1).t - 0.5) < 1e-9, "時間から姿勢が決まる（開始→終了→開始）");
+const pl = guideFor(exerciseId(57)); // プランクは、上がった姿勢で長く止まる
+check(poseAt(pl, pl.go.sec + 0.1).t === 1 && poseAt(pl, pl.go.sec + pl.hold.sec - 0.1).say === pl.hold.say && poseAt(pl, pl.go.sec + pl.hold.sec + pl.back.sec + 0.1).t === 0, "止まる種目は、決めた時間だけ止まる");
 check(poseAt(g, 1).say === g.go.say && poseAt(g, 3).say === g.back.say && poseAt(g, 4.5 + 1).t === poseAt(g, 1).t, "言葉が切りかわり、くり返す");
 
 console.log(`\n結果：OK ${pass} / NG ${fail}`);

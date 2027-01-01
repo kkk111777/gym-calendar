@@ -18,6 +18,8 @@ export const MUSCLES = {
   quads: "太ももの前（大腿四頭筋）",
   hams: "太ももの裏（ハムストリング）",
   calves: "ふくらはぎ",
+  adductors: "内もも（内転筋）",
+  abductors: "お尻の横（中臀筋など）",
 } as const;
 export type MuscleKey = keyof typeof MUSCLES;
 
@@ -61,6 +63,8 @@ const ZONE: Record<MuscleKey, { front?: string[]; back?: string[] }> = {
   glutes: { back: pair((k) => at([[2, 71], [13, 67], [24, 72], [24, 86], [11, 92], [2, 88]], k)) },
   quads: { front: pair((k) => at([[8, 90], [20, 82], [27, 98], [26, 118], [18, 125], [10, 112]], k)) },
   hams: { back: pair((k) => at([[8, 96], [24, 94], [26, 110], [22, 124], [14, 124], [9, 110]], k)) },
+  adductors: { front: pair((k) => at([[3, 90], [9, 90], [13, 106], [12, 118], [7, 112]], k)) },
+  abductors: { back: pair((k) => at([[13, 63], [22, 59], [28, 68], [26, 76], [18, 70]], k)) },
   calves: { back: pair((k) => at([[14, 134], [26, 133], [29, 148], [26, 163], [18, 163], [14, 148]], k)) },
 };
 

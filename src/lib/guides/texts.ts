@@ -16,6 +16,7 @@ export type GuideText = {
   endLabel: string; // 終了姿勢の説明
   go: Beat; // 開始→終了
   back: Beat; // 終了→開始
+  hold?: Beat; // 終了姿勢で止まる時間（プランクなど、止まる種目だけ）
   primary: MuscleKey[]; // 主働筋（赤）
   secondary: MuscleKey[]; // 補助筋（黄）
   names?: Partial<Record<MuscleKey, string>>; // 筋肉の名前を、この種目だけ言いかえる
@@ -27,23 +28,23 @@ export type GuideText = {
 };
 
 const ON = "2027-01-02";
-const src = (publisher: string, title: string, url: string): GuideSource => ({ publisher, title, url, checkedOn: ON });
-const ace = (title: string, path: string) => src("ACE", title, `https://www.acefitness.org/resources/everyone/exercise-library/${path}/`);
-const nasm = (title: string, path: string) => src("NASM", title, `https://www.nasm.org/resource-center/exercise-library/${path}`);
-const NSCA_TECH = src("NSCA", "TSAC Module 3.0–3.3: Exercise Technique", "https://www.nsca.com/contentassets/24f7e187e9aa4a588439c9612231c7fd/tsac-module-3.0--3.3.pdf");
-const NSCA_STANDARDS = src("NSCA", "Strength and Conditioning Professional Standards and Guidelines", "https://www.nsca.com/globalassets/education/nsca_strength_and_conditioning_professional_standards_and_guidelines.pdf");
-const NASM_SQUAT_DEADLIFT = src("NASM", "The NASM Guide to Squats and Deadlifts", "https://trainer.nasm.org/hubfs/NASM_Free%20Guide_Squats%20and%20Deadlifts.pdf");
-const ACE_DELTS = src("ACE", "Dynamite Delts: ACE Research Identifies Top Shoulder Exercises", "https://www.acefitness.org/continuing-education/prosource/research-special-issue-2015/5320/dynamite-delts-ace-research-identifies-top-shoulder-exercises/");
-const ACE_BACK = src("ACE", "ACE-sponsored Research: What Is the Best Back Exercise?", "https://www.acefitness.org/continuing-education/certified/april-2018/6959/ace-sponsored-research-what-is-the-best-back-exercise/");
+export const src = (publisher: string, title: string, url: string): GuideSource => ({ publisher, title, url, checkedOn: ON });
+export const ace = (title: string, path: string) => src("ACE", title, `https://www.acefitness.org/resources/everyone/exercise-library/${path}/`);
+export const nasm = (title: string, path: string) => src("NASM", title, `https://www.nasm.org/resource-center/exercise-library/${path}`);
+export const NSCA_TECH = src("NSCA", "TSAC Module 3.0–3.3: Exercise Technique", "https://www.nsca.com/contentassets/24f7e187e9aa4a588439c9612231c7fd/tsac-module-3.0--3.3.pdf");
+export const NSCA_STANDARDS = src("NSCA", "Strength and Conditioning Professional Standards and Guidelines", "https://www.nsca.com/globalassets/education/nsca_strength_and_conditioning_professional_standards_and_guidelines.pdf");
+export const NASM_SQUAT_DEADLIFT = src("NASM", "The NASM Guide to Squats and Deadlifts", "https://trainer.nasm.org/hubfs/NASM_Free%20Guide_Squats%20and%20Deadlifts.pdf");
+export const ACE_DELTS = src("ACE", "Dynamite Delts: ACE Research Identifies Top Shoulder Exercises", "https://www.acefitness.org/continuing-education/prosource/research-special-issue-2015/5320/dynamite-delts-ace-research-identifies-top-shoulder-exercises/");
+export const ACE_BACK = src("ACE", "ACE-sponsored Research: What Is the Best Back Exercise?", "https://www.acefitness.org/continuing-education/certified/april-2018/6959/ace-sponsored-research-what-is-the-best-back-exercise/");
 const ACE_BEGINNERS = src("ACE", "4 Upper-body Movements for Beginners", "https://www.acefitness.org/resources/everyone/blog/5241/4-upper-body-movements-for-beginners/");
 const KOKUSEN = src("国民生活センター", "「パーソナル筋力トレーニング」でのけがや体調不良に注意！", "https://www.kokusen.go.jp/news/data/n-20220421_1.html");
 
-const ng = (bad: string, fix: string, ...by: number[]): NgForm => ({ bad, fix, by });
-const c = (text: string, ...by: number[]): Claim => ({ text, by });
-const beat = (say: string, sec: number): Beat => ({ say, sec });
+export const ng = (bad: string, fix: string, ...by: number[]): NgForm => ({ bad, fix, by });
+export const c = (text: string, ...by: number[]): Claim => ({ text, by });
+export const beat = (say: string, sec: number): Beat => ({ say, sec });
 
-const KNEE_IN = "ひざが内側に入る";
-const KNEE_FIX = "つま先と同じ向きに曲げる。";
+export const KNEE_IN = "ひざが内側に入る";
+export const KNEE_FIX = "つま先と同じ向きに曲げる。";
 
 export const TEXTS: Record<string, GuideText> = {
   // ベンチプレス（バーベル）

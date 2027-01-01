@@ -3,12 +3,12 @@ import { LEN, VIEW, along, arm, back, blob, box, circle, dumbbell, dumbbellEnd, 
 import type { MuscleKey } from "./muscles.ts";
 
 const ANKLE_Y = VIEW.floor - 11;
-type Body = { ankle: Pt; knee: Pt; hip: Pt; shoulder: Pt };
-const farLeg = (b: Body, foot = 0) => leg(back(b.ankle), back(b.knee), back(b.hip), "far", foot);
-const bones = (b: Body, a: { elbow: Pt; hand: Pt }): Frame["bones"] => ({ shank: [b.ankle, b.knee], thigh: [b.knee, b.hip], torso: [b.hip, b.shoulder], upperArm: [b.shoulder, a.elbow], forearm: [a.elbow, a.hand] });
+export type Body = { ankle: Pt; knee: Pt; hip: Pt; shoulder: Pt };
+export const farLeg = (b: Body, foot = 0) => leg(back(b.ankle), back(b.knee), back(b.hip), "far", foot);
+export const bones = (b: Body, a: { elbow: Pt; hand: Pt }): Frame["bones"] => ({ shank: [b.ankle, b.knee], thigh: [b.knee, b.hip], torso: [b.hip, b.shoulder], upperArm: [b.shoulder, a.elbow], forearm: [a.elbow, a.hand] });
 
 /** 台にあおむけで押す種目。lean＝台の角度（-90 で平ら） */
-function press(t: number, lean: number, hip: Pt, from: Pt, to: Pt, tool: "barbell" | "dumbbell", stand: Shape[]): Frame {
+export function press(t: number, lean: number, hip: Pt, from: Pt, to: Pt, tool: "barbell" | "dumbbell", stand: Shape[]): Frame {
   const shoulder = move(hip, lean, LEN.torso);
   const knee = move(hip, mix(110, 92, (lean + 90) / 40), LEN.thigh);
   const b = { ankle: move(knee, 180, LEN.shank), knee, hip, shoulder };
@@ -34,7 +34,7 @@ function press(t: number, lean: number, hip: Pt, from: Pt, to: Pt, tool: "barbel
     ],
   };
 }
-const flatBench = (rack: boolean): Shape[] => [
+export const flatBench = (rack: boolean): Shape[] => [
   ...(rack ? [box(98, 112, 7, VIEW.floor - 112, "metal"), line(pt(101, 124), pt(114, 124), 5, "metal")] : []),
   line(pt(88, 210), pt(88, VIEW.floor), 9, "metal"),
   line(pt(186, 210), pt(186, VIEW.floor), 9, "metal"),
@@ -42,9 +42,10 @@ const flatBench = (rack: boolean): Shape[] => [
 ];
 const benchPress = (t: number) => press(t, -90, pt(190, 184), pt(4, -67), pt(28, -25), "barbell", flatBench(true));
 const dumbbellBenchPress = (t: number) => press(t, -90, pt(190, 184), pt(4, -67), pt(26, -21), "dumbbell", flatBench(false));
-function inclinePress(t: number): Frame {
+export function incline(t: number, tool: "barbell" | "dumbbell", from: Pt, to: Pt, behind: Shape[] = []): Frame {
   const hip = pt(168, 203);
-  return press(t, -52, hip, pt(4, -67), pt(26, -14), "dumbbell", [
+  return press(t, -52, hip, from, to, tool, [
+    ...behind,
     line(pt(150, 226), pt(150, VIEW.floor), 9, "metal"),
     line(pt(106, 190), pt(124, VIEW.floor), 7, "metal"),
     line(pt(100, VIEW.floor), pt(196, VIEW.floor), 7, "metal"),
@@ -52,6 +53,23 @@ function inclinePress(t: number): Frame {
     line(pt(152, 226), pt(200, 226), 12, "pad"),
   ]);
 }
+
+const inclinePress = (t: number) => incline(t, "dumbbell", pt(4, -67), pt(26, -14));
+
+/** 前腕と直角に持ったダンベル（手のひらが内側のとき） */
+export const dumbbellAt = (p: Pt, deg: number): Shape[] => {
+  const [a, b] = [off(p, deg, 0, -16), off(p, deg, 0, 16)];
+  return [line(a, b, 5, "plate"), ...[a, b].map((c) => line(off(c, deg, -6, 0), off(c, deg, 6, 0), 9, "metal"))];
+};
+/** ケーブルの機械の柱とおもり（右はし）。lift＝おもりが上がる高さ */
+export const stack = (lift: number): Shape[] => [
+  box(248, 14, 7, VIEW.floor - 14, "metal"),
+  box(298, 14, 7, VIEW.floor - 14, "metal"),
+  box(248, 10, 57, 7, "metal"),
+  line(pt(276, 16), pt(276, 200 - lift), 2, "cable"),
+  ...[0, 1, 2].map((i) => box(259, 200 - lift + i * 11, 35, 9, "metal")),
+  ...[3, 4, 5].map((i) => box(259, 200 + i * 11, 35, 9, "plate")),
+];
 
 function pushUp(t: number): Frame {
   const lean = mix(71, 86, t);
@@ -99,21 +117,21 @@ function overheadPress(t: number): Frame {
   };
 }
 
-const CX = 160;
-const both = (ps: [number, number][]) => blob([...ps.map(([x, y]) => pt(CX + x, y)), ...ps.slice().reverse().filter(([x]) => x !== 0).map(([x, y]) => pt(CX - x, y))]);
-const body = (d: string, tone: Shape["tone"] = "body", muscle?: MuscleKey): Shape => ({ k: "path", d, tone, ...(muscle && { muscle }) });
+export const CX = 160;
+export const both = (ps: [number, number][]) => blob([...ps.map(([x, y]) => pt(CX + x, y)), ...ps.slice().reverse().filter(([x]) => x !== 0).map(([x, y]) => pt(CX - x, y))]);
+export const body = (d: string, tone: Shape["tone"] = "body", muscle?: MuscleKey): Shape => ({ k: "path", d, tone, ...(muscle && { muscle }) });
 /** 正面・後ろから見た胴体（sy＝肩の高さ） */
-const trunk = (sy: number): Shape => body(both([[0, sy - 14], [9, sy - 11], [26, sy - 7], [33, sy + 3], [29, sy + 22], [22, sy + 44], [21, sy + 56], [26, sy + 72], [24, sy + 84], [0, sy + 88]]));
+export const trunk = (sy: number): Shape => body(both([[0, sy - 14], [9, sy - 11], [26, sy - 7], [33, sy + 3], [29, sy + 22], [22, sy + 44], [21, sy + 56], [26, sy + 72], [24, sy + 84], [0, sy + 88]]));
 /** 正面・後ろから見た頭（face＝正面） */
-const headFront = (sy: number, face: boolean): Shape[] => [
+export const headFront = (sy: number, face: boolean): Shape[] => [
   body(both([[0, sy - 34], [8, sy - 30], [8, sy - 18], [15, sy - 8], [0, sy - 4]])),
   body(both([[0, sy - 57], [10, sy - 53], [14, sy - 41], [12, sy - 28], [6, sy - 22], [0, sy - 21]]), face ? "body" : "hair"),
   ...(face ? [body(both([[0, sy - 59], [11, sy - 55], [15, sy - 43], [11, sy - 44], [6, sy - 48], [0, sy - 48]]), "hair")] : []),
 ];
-const limb = (a: Pt, b: Pt, w: [number, number, number]): Shape => body(along(a, b, [[-0.05, w[0]], [0.4, w[1]], [0.8, w[1]], [1.05, w[2]], [1.05, -w[2]], [0.8, -w[1]], [0.4, -w[1]], [-0.05, -w[0]]]));
-const sides = [-1, 1] as const;
+export const limb = (a: Pt, b: Pt, w: [number, number, number]): Shape => body(along(a, b, [[-0.05, w[0]], [0.4, w[1]], [0.8, w[1]], [1.05, w[2]], [1.05, -w[2]], [0.8, -w[1]], [0.4, -w[1]], [-0.05, -w[0]]]));
+export const sides = [-1, 1] as const;
 
-function shoulderPress(t: number): Frame {
+function shoulderPress(t: number, machine = false): Frame {
   const sy = 131;
   const arms = sides.map((k) => {
     const shoulder = pt(CX + 29 * k, sy);
@@ -136,7 +154,11 @@ function shoulderPress(t: number): Frame {
         body(blob([[-8, 0], [-10, 11], [10, 11], [8, 0], [0, -4]].map(([x, y]) => pt(CX + 34 * k + x, 261 + y))), "shoe"),
       ]),
       ...headFront(sy, true),
-      ...arms.flatMap((a) => [...dumbbell(a.hand), ...a.shapes]),
+      ...arms.flatMap((a, i) => [
+        // 機械は、横の柱から出たハンドルを握る
+        ...(machine ? [line(pt(CX + 108 * sides[i], 150), pt(CX + 108 * sides[i], VIEW.floor), 9, "metal"), line(pt(CX + 108 * sides[i], 150), pt(a.hand.x + 12 * sides[i], a.hand.y), 6, "metal"), line(pt(a.hand.x - 12 * sides[i], a.hand.y), pt(a.hand.x + 12 * sides[i], a.hand.y), 5, "plate")] : dumbbell(a.hand)),
+        ...a.shapes,
+      ]),
     ],
   };
 }
@@ -164,7 +186,7 @@ function lateralRaise(t: number): Frame {
   };
 }
 
-function pullUp(t: number): Frame {
+function pullUp(t: number, assist = false): Frame {
   const barY = 50;
   const sy = mix(barY + 72, barY + 22, t);
   const arms = sides.map((k) => {
@@ -178,6 +200,8 @@ function pullUp(t: number): Frame {
       floor(),
       box(50, 40, 8, VIEW.floor - 40, "metal"),
       box(262, 40, 8, VIEW.floor - 40, "metal"),
+      // 補助つきの機械は、ひざをのせた台が下から押してくれる
+      ...(assist ? [line(pt(CX, sy + 134), pt(CX, VIEW.floor), 10, "metal"), line(pt(CX - 50, VIEW.floor), pt(CX + 50, VIEW.floor), 7, "metal"), box(CX - 38, sy + 128, 76, 11, "pad")] : []),
       // ひざを曲げて、足は後ろ（手前）へ
       ...sides.flatMap((k): Shape[] => [
         limb(pt(CX + 12 * k, sy + 124), pt(CX + 13 * k, sy + 72), [9, 12, 13]),
@@ -262,14 +286,23 @@ function barbellRow(t: number): Frame {
   };
 }
 
-function dumbbellCurl(t: number): Frame {
+function curl(t: number, tool: "dumbbell" | "hammer" | "barbell" | "cable"): Frame {
   const b = standing(pt(146, ANKLE_Y), { shank: 2, thigh: -2, torso: 0 });
-  const curl = (s: Pt, tone: "body" | "far") => {
+  const lift = (s: Pt, tone: "body" | "far") => {
     const e = move(s, 178, LEN.upperArm); // 上腕は動かさない
-    return arm(s, move(e, mix(172, 32, t), LEN.forearm), tone, 1, tone === "body" ? { biceps: "primary" } : {}, 1);
+    return arm(s, move(e, mix(tool === "cable" ? 150 : 172, 32, t), LEN.forearm), tone, 1, tone === "body" ? { biceps: "primary" } : {}, 1);
   };
-  const near = curl(b.shoulder, "body");
-  const far = curl(back(b.shoulder), "far");
+  const near = lift(b.shoulder, "body");
+  const far = lift(back(b.shoulder), "far");
+  const grip = near.hand;
+  const held: Shape[] =
+    tool === "dumbbell"
+      ? dumbbellEnd(grip)
+      : tool === "barbell"
+        ? [circle(grip, 24, "plate")]
+        : tool === "hammer"
+          ? dumbbellAt(grip, mix(172, 32, t))
+          : [...stack(52 * t), line(pt(232, 256), grip, 2, "cable"), circle(pt(236, 256), 8, "plate"), circle(grip, 7, "metal")];
   return {
     bones: bones(b, near),
     shapes: [
@@ -279,7 +312,7 @@ function dumbbellCurl(t: number): Frame {
       ...head(b.shoulder, 0),
       torso(b.hip, b.shoulder),
       ...leg(b.ankle, b.knee, b.hip, "body"),
-      ...dumbbellEnd(near.hand),
+      ...held,
       ...near.shapes,
     ],
   };
@@ -291,10 +324,15 @@ export const UPPER = {
   inclinePress: { views: [{ label: "横から", frame: inclinePress }] },
   pushUp: { views: [{ label: "横から", frame: pushUp }] },
   overheadPress: { views: [{ label: "横から", frame: overheadPress }] },
-  shoulderPress: { views: [{ label: "正面から", frame: shoulderPress }] },
+  shoulderPress: { views: [{ label: "正面から", frame: (t: number) => shoulderPress(t) }] },
   lateralRaise: { views: [{ label: "正面から", frame: lateralRaise }] },
-  pullUp: { views: [{ label: "後ろから", frame: pullUp }] },
+  pullUp: { views: [{ label: "後ろから", frame: (t: number) => pullUp(t) }] },
+  shoulderPressMachine: { views: [{ label: "正面から", frame: (t: number) => shoulderPress(t, true) }] },
+  assistedPullUp: { views: [{ label: "後ろから", frame: (t: number) => pullUp(t, true) }] },
   seatedRow: { views: [{ label: "横から", frame: seatedRow }] },
   barbellRow: { views: [{ label: "横から", frame: barbellRow }] },
-  dumbbellCurl: { views: [{ label: "横から", frame: dumbbellCurl }] },
+  dumbbellCurl: { views: [{ label: "横から", frame: (t: number) => curl(t, "dumbbell") }] },
+  hammerCurl: { views: [{ label: "横から", frame: (t: number) => curl(t, "hammer") }] },
+  barbellCurl: { views: [{ label: "横から", frame: (t: number) => curl(t, "barbell") }] },
+  cableCurl: { views: [{ label: "横から", frame: (t: number) => curl(t, "cable") }] },
 };

@@ -160,7 +160,7 @@ function Muscles({ guide, name }: { guide: Guide; name: string }) {
   return (
     <div className="grid grid-cols-[1fr_9.5rem] items-center gap-2">
       <div className="space-y-2">
-        {groups.map((g) => (
+        {groups.filter((g) => g.keys.length > 0).map((g) => (
           <div key={g.label}>
             <p className="flex items-center gap-2 font-bold">
               <span aria-hidden className="size-4 shrink-0 rounded border border-zinc-500" style={{ background: g.color }} />
