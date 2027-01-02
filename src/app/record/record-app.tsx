@@ -843,7 +843,9 @@ export function ExercisePanel({
               </button>
             </p>
           ) : previous.sets.length === 0 ? (
-            <p className="text-zinc-600 dark:text-zinc-300">初めての種目です。最初は「楽に15回できる重さ」から始めましょう。</p>
+            <p className="text-zinc-600 dark:text-zinc-300">
+              初めての種目です。最初は「{type === "time_only" ? "無理なく姿勢を保てる時間" : type === "reps_only" ? "無理なくできる回数" : "楽に15回できる重さ"}」から始めましょう。
+            </p>
           ) : (
             <>
               <p className="font-bold text-zinc-700 dark:text-zinc-200">
