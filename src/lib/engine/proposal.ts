@@ -1,6 +1,6 @@
 // 次回の提案をまとめる（回復 → 候補日時 → メニュー → 理由 → メモ）。v1.8 の gas/Proposal.gs を移したもの（フェーズ3 手順3-1、計算は変えていない）。
-import { assessReadiness, buildPlan, partialWindow, restEffect, type BaseContext, type Cardio, type Change, type PlanContext, type Plan, type Readiness } from "./adapt.ts";
-import { findCandidates, type CalendarEvent } from "./calendar-logic.ts";
+import { assessReadiness, buildPlan, partialWindow, restEffect, type BaseContext, type Cardio, type Change, type FitMenu, type FitTime, type PlanContext, type Plan, type Readiness } from "./adapt.ts";
+import { findCandidates, type CalendarEvent, type FindSlots } from "./calendar-logic.ts";
 import { GOAL_SCREEN, GROUPS, GROUP_LABEL, GROUP_SIDE, HOUR, goalParams, mark, menuFor, settingMark, type Group } from "./config.ts";
 import { weeklySets } from "./evaluate.ts";
 import { addDays, exerciseSide, mainGroups, sessionSide, startOfDay, type Catalog, type Cond, type ExerciseDef, type Quote, type Session } from "./model.ts";
@@ -9,8 +9,8 @@ import { weightText, type Item } from "./progression.ts";
 import { round1, type GroupRecovery } from "./recovery.ts";
 import type { Settings } from "./settings.ts";
 
-export type ProposalData = { sessions: Session[]; conds: Cond[]; catalog: Catalog; cfg: Settings; quotes?: Quote[]; timeZone?: string };
-export type Candidate = { start: Date; end: Date; kind: "full" | "partial"; blocked: Group[]; plan?: Plan };
+export type ProposalData = { sessions: Session[]; conds: Cond[]; catalog: Catalog; cfg: Settings; quotes?: Quote[]; timeZone?: string; fit?: FitMenu; find?: FindSlots }; // fit・find：v2.0 で差しかえる計算（手順3-5-②）。なければ v1.8 と同じ
+export type Candidate = { start: Date; end: Date; kind: "full" | "partial"; blocked: Group[]; plan?: Plan; short?: boolean };
 export type RecoveryView = {
   group: Group;
   label: string;
@@ -45,6 +45,7 @@ export type Proposal = {
   check: Cond | null;
   personal: { group: Group; label: string; base: number; pendingReduce: boolean }[];
   rp: Replay;
+  time?: FitTime;
 };
 export type EmptyProposal = { empty: true; message: string; rp: Replay };
 export type MenuChoice = {
@@ -65,7 +66,8 @@ export function buildProposal(data: ProposalData, now: Date, events: CalendarEve
   const cfg = data.cfg,
     catalog = data.catalog,
     sessions = data.sessions,
-    tz = data.timeZone;
+    tz = data.timeZone,
+    find = data.find ?? findCandidates;
   const goalP = goalParams(cfg);
   const rp = replay(sessions, cfg, catalog, goalP);
   if (!sessions.length) {
@@ -94,7 +96,7 @@ export function buildProposal(data: ProposalData, now: Date, events: CalendarEve
   // 前日チェック（最後のジムより後のもの）
   const checks = data.conds.filter((c) => c.type === "前日" && c.time > last.time);
   const check = checks.length ? checks[checks.length - 1] : null;
-  const base: BaseContext = { cfg: cfg, catalog: catalog, sessions: sessions, rp: rp, goalP: goalP, last: last, side: side, check: check, now: now };
+  const base: BaseContext = { cfg: cfg, catalog: catalog, sessions: sessions, rp: rp, goalP: goalP, last: last, side: side, check: check, now: now, fit: data.fit };
   const ctx: PlanContext = { ...base, ready: assessReadiness(base) };
   const notes: string[] = [];
   let floor = now;
@@ -111,11 +113,11 @@ export function buildProposal(data: ProposalData, now: Date, events: CalendarEve
 
   // 候補（6.2）。一部の筋群だけ回復が遅いときは、その筋群を休ませる早めの部分メニューも出す（v1.5）
   const candidates: Candidate[] = events
-    ? findCandidates(earliest, events, cfg, now, tz).map((c) => ({ start: c.start, end: c.end, kind: "full" as const, blocked: [] as Group[] }))
+    ? find(earliest, events, cfg, now, tz).map((c) => ({ start: c.start, end: c.end, kind: "full" as const, blocked: [] as Group[], ...(c.short ? { short: true } : {}) }))
     : [];
   const pw = !side && cfg.partialMenu !== "いいえ" ? partialWindow(recList, cfg) : null;
   if (pw && events) {
-    const one = findCandidates(new Date(Math.max(pw.start.getTime(), floor.getTime())), events, Object.assign({}, cfg, { candidateCount: 1 }), now, tz)[0];
+    const one = find(new Date(Math.max(pw.start.getTime(), floor.getTime())), events, Object.assign({}, cfg, { candidateCount: 1 }), now, tz)[0];
     // 全身の候補より前の日のときだけ（同じ日なら全身でよい）
     if (one && one.start < earliest && (!candidates.length || startOfDay(one.start, tz) < startOfDay(candidates[0].start, tz))) {
       candidates.unshift({ start: one.start, end: one.end, kind: "partial", blocked: pw.slow });
@@ -124,12 +126,13 @@ export function buildProposal(data: ProposalData, now: Date, events: CalendarEve
 
   // おすすめ：休養の後に伸びる傾向（個人）がある筋群があれば、目安＋24時間より後の候補
   const fx = restEffect(ctx);
-  let recommended = candidates.map((c) => c.kind).indexOf("full");
+  let recommended = candidates.findIndex((c) => c.kind === "full" && !c.short);
+  if (recommended < 0) recommended = candidates.map((c) => c.kind).indexOf("full");
   if (recommended < 0) recommended = candidates.length ? 0 : -1;
   const fxGroups = recList.filter((r) => fx[r.group]);
   if (fxGroups.length && candidates.length) {
     const after = Math.max(...fxGroups.map((r) => r.end.getTime() + 24 * HOUR));
-    const k = candidates.map((c, i) => (c.kind === "full" && c.start.getTime() >= after ? i : -1)).filter((i) => i >= 0)[0];
+    const k = candidates.map((c, i) => (c.kind === "full" && !c.short && c.start.getTime() >= after ? i : -1)).filter((i) => i >= 0)[0];
     if (k !== undefined) {
       recommended = k;
       notes.push(fxGroups.map((r) => GROUP_LABEL[r.group]).join("・") + "は、あなたの記録では長めに休んだ回のほうが調子がいいので、少し後の日時をおすすめにしました。" + mark("仮定", [33]));
@@ -138,7 +141,7 @@ export function buildProposal(data: ProposalData, now: Date, events: CalendarEve
 
   // 候補ごとにメニューを作る（その時刻の回復の推定と体の状態から）
   candidates.forEach((c) => {
-    c.plan = buildPlan(ctx, c.start, c.blocked);
+    c.plan = buildPlan(ctx, c.start, c.blocked, Math.round((c.end.getTime() - c.start.getTime()) / 60000));
   });
   let idx = recommended;
   if (chosenStart) idx = candidates.map((c) => c.start.getTime()).indexOf(chosenStart.getTime());
@@ -186,6 +189,7 @@ export function buildProposal(data: ProposalData, now: Date, events: CalendarEve
     personal: GROUPS.map((g) => ({ group: g, label: GROUP_LABEL[g], base: rp.base[g], pendingReduce: !!rp.pendingReduce[g] })),
     rp: rp,
   };
+  if (plan.time) p.time = plan.time;
   return p;
 }
 

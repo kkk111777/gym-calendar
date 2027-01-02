@@ -6,6 +6,7 @@ import {
   DAY_CHOICES,
   DEFAULT_SCHEDULE,
   FROM_CHOICES,
+  PRIORITY_CHOICES,
   SPLIT_CHOICES,
   TO_CHOICES,
   checkSchedule,
@@ -90,7 +91,7 @@ export function ScheduleApp({ initial, sessionMinutes }: { initial: GymSchedule 
         <h2 className={TITLE}>行ける時間</h2>
         {form.days.some((d) => !isWeekend(d)) && <WindowRow label="平日" value={form.weekday} disabled={pending} onChange={(weekday) => change({ weekday })} />}
         {form.days.some(isWeekend) && <WindowRow label="土日" value={form.weekend} disabled={pending} onChange={(weekend) => change({ weekend })} />}
-        <p className={SUB}>この時間の中で、始めて終わるように探します（今の設定は1回{sessionMinutes}分）。祝日は、曜日どおりに扱います。</p>
+        <p className={SUB}>この時間の中で、始めて終わるように探します（今の設定は1回{sessionMinutes}分。着替えは入れません）。祝日は、曜日どおりに扱います。</p>
         {warnings.map((w) => (
           <p key={w} className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">
             ⚠ {w}
@@ -107,6 +108,20 @@ export function ScheduleApp({ initial, sessionMinutes }: { initial: GymSchedule 
               {s.label}
             </span>
             <span className="block text-xs">{s.note}</span>
+          </button>
+        ))}
+      </section>
+
+      <section className={CARD}>
+        <h2 className={TITLE}>優先して鍛えたい部位</h2>
+        <p className={SUB}>時間が足りない日に、この部位の種目を先に残します。ほかの部位も、毎回できるだけ入れます。</p>
+        {PRIORITY_CHOICES.map((p) => (
+          <button key={p.label} type="button" aria-pressed={form.priority === p.value} disabled={pending} onClick={() => change({ priority: p.value })} className={`flex min-h-12 w-full items-center gap-2 rounded-xl border-2 px-4 py-2 text-left ${choice(form.priority === p.value)}`}>
+            <span className="text-base font-bold">
+              {form.priority === p.value && "✓ "}
+              {p.label}
+            </span>
+            <span className="text-xs">{p.note}</span>
           </button>
         ))}
       </section>

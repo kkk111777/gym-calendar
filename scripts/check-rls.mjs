@@ -1535,7 +1535,7 @@ async function main() {
     if (!before.error) {
       scheduleBackup.row = before.data;
       scheduleBackup.saved = true;
-      const s = { days: [1, 3, 6], weekday: { from: 1140, to: 1440 }, weekend: { from: 480, to: 720 }, split: "upper_lower" };
+      const s = { days: [1, 3, 6], weekday: { from: 1140, to: 1440 }, weekend: { from: 480, to: 720 }, split: "upper_lower", priority: "post" };
       const r = await saveSchedule(c2, uid, s);
       const f = await fetchSchedule(c2);
       check(r.ok && f.ok && JSON.stringify(f.data) === JSON.stringify(s), "保存して、同じ内容を読める", r.ok ? "" : r.code);
@@ -1550,6 +1550,8 @@ async function main() {
       check(await bad({ gym_weekend_to: 1470 }), "24:00 より後は止まる");
       check(await bad({ gym_split: "x" }), "ない分け方は止まる");
       check(await bad({ gym_split: null }), "半分だけの設定は止まる");
+      check(await bad({ gym_priority: "chest" }), "ない部位は止まる");
+      check(inp.ok && inp.data.priority === "post", "優先したい部位も計算に渡る");
       check(blocked(await c1.from("profiles").select("gym_days").eq("id", uid)), "アカウント1：他人の設定を見られない");
       check(blocked(await c1.from("profiles").update({ gym_split: "full" }).eq("id", uid).select("id")), "アカウント1：他人の設定を直せない");
       check(!(await saveSchedule(c1, uid, s)).ok, "アカウント1：保存の部品を使っても他人の設定は直せない");

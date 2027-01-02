@@ -4,7 +4,7 @@ import { DEFAULT_AVAILABILITY } from "../src/lib/menu/availability.ts";
 import { buildMenuProposal } from "../src/lib/menu/candidates.ts";
 import { toMenuInput } from "../src/lib/menu/convert.ts";
 import { toProposalView } from "../src/lib/menu/view.ts";
-import { DEFAULT_SCHEDULE, checkSchedule, scheduleFromRow, scheduleText, scheduleToRow, scheduleWarnings, splitForEngine, toAvailability } from "../src/lib/settings/schedule.ts";
+import { DEFAULT_SCHEDULE, checkSchedule, lengthIn, scheduleFromRow, scheduleText, scheduleToRow, scheduleWarnings, splitForEngine, toAvailability } from "../src/lib/settings/schedule.ts";
 
 let pass = 0;
 let fail = 0;
@@ -14,7 +14,7 @@ function check(ok, label, detail = "") {
   console.log(`  ${ok ? "OK  " : "NG  "} ${label}${!ok && detail ? `（${detail}）` : ""}`);
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const base = { days: [1, 3, 6], weekday: { from: 1140, to: 1320 }, weekend: { from: 480, to: 720 }, split: "full" };
+const base = { days: [1, 3, 6], weekday: { from: 1140, to: 1320 }, weekend: { from: 480, to: 720 }, split: "full", priority: null };
 const code = (o) => checkSchedule({ ...base, ...o }).code;
 
 console.log("[1] 入力のたしかめ");
@@ -26,6 +26,7 @@ check(code({ weekday: { from: 1200, to: 1140 } }) === "bad_weekday" && code({ we
 check(code({ weekday: { from: 1200, to: 1230 } }) === "bad_weekday" && checkSchedule({ ...base, weekday: { from: 1200, to: 1260 } }).ok, "30分は止まり、ちょうど1時間は通る");
 check(checkSchedule({ ...base, weekend: { from: 0, to: 1440 } }).ok && code({ weekend: { from: 0, to: 1470 } }) === "bad_weekend" && code({ weekend: { from: -30, to: 600 } }) === "bad_weekend", "0:00〜24:00 は通り、はみ出すと止まる");
 check(code({ weekend: { from: 485, to: 720 } }) === "bad_weekend" && code({ weekend: { from: "480", to: 720 } }) === "bad_weekend" && code({ weekend: null }) === "bad_weekend", "30分きざみでない・文字・空→止まる");
+check(checkSchedule({ ...base, priority: "post" }).data.priority === "post" && checkSchedule({ ...base, priority: undefined }).data.priority === null && code({ priority: "chest" }) === "bad_priority", "優先したい部位：4つのどれか、か「とくになし」だけ");
 check(code({ split: "x" }) === "bad_split" && checkSchedule(null).code === "bad_input", "ない分け方・形が違う→止まる");
 
 console.log("\n[2] DB の形と、計算への渡し方");
@@ -37,6 +38,9 @@ check(scheduleText(DEFAULT_SCHEDULE) === "毎日／平日 18:00〜22:00／土日
 check(scheduleText({ ...base, days: [1, 3] }) === "月・水／平日 19:00〜22:00" && scheduleText({ ...base, days: [0] }) === "日／土日 8:00〜12:00", "行かない側の時間は出さない");
 const tight = { ...base, weekday: { from: 1140, to: 1200 } };
 check(scheduleWarnings(tight, 90).length === 1 && scheduleWarnings(tight, 60).length === 0 && scheduleWarnings({ ...tight, days: [6] }, 90).length === 0, "1回の時間が入りきらないときだけ知らせる");
+
+check(scheduleWarnings(tight, 90)[0].includes("60分のメニューになります"), "短い時間帯の曜日は、入る長さになると知らせる");
+check(same([lengthIn(240, 90), lengthIn(60, 90), lengthIn(45, 60), lengthIn(44, 60), lengthIn(30, 45)], [90, 60, 45, null, null]), "時間帯に入る長さ（90→60→45分）");
 
 console.log("\n[3] 候補の日時とメニュー");
 const TZ = "Asia/Tokyo";

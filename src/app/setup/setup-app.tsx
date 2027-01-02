@@ -29,7 +29,7 @@ type Screen = { kind: "question"; step: Step } | { kind: "confirm" } | { kind: "
 const QUESTIONS: Record<Step, { title: string; note?: string; choices: { value: unknown; label: string }[] }> = {
   goal: { title: "いちばんの目的は？", choices: GOAL_CHOICES },
   experience: { title: "筋トレの経験は？", choices: EXPERIENCE_CHOICES },
-  sessionMinutes: { title: "1回のトレーニングの時間は？", note: "予定の長さとメニューの量の目安になります。", choices: MINUTES_CHOICES },
+  sessionMinutes: { title: "1回のトレーニングの時間は？", note: "準備運動から最後の運動まで（着替えは入れません）。メニューは、この時間に収まるように作ります。", choices: MINUTES_CHOICES },
   weeklySessions: { title: "週に何回トレーニングしたい？", choices: WEEKLY_CHOICES },
   location: { title: "どこでトレーニングする？", choices: LOCATION_CHOICES },
   homeDumbbells: { title: "自宅にダンベルはありますか？", note: "ない場合は、自宅では自重の種目（器具なし）を使います。", choices: DUMBBELL_CHOICES },

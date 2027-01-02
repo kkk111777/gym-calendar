@@ -47,13 +47,19 @@ export type BaseContext = {
   side: string | null;
   check: Cond | null;
   now: Date;
+  fit?: FitMenu; // 使える時間に収める計算（v2.0 手順3-5-②）。なければ v1.8 と同じ
 };
 export type PlanContext = BaseContext & { ready: Readiness };
 
 export type Removed = { name: string; why: string };
 export type Change = { what: string; why: string };
 export type Cardio = { text: string; minutes: number; reason: string };
-export type Plan = { items: Item[]; removed: Removed[]; changes: Change[]; focus: string[]; cardio: Cardio | null };
+export type Plan = { items: Item[]; removed: Removed[]; changes: Change[]; focus: string[]; cardio: Cardio | null; time?: FitTime };
+// 使える時間に収める計算の、渡すものと返すもの（中身は menu/fit.ts）
+export type FitInput = { ctx: PlanContext; items: Item[]; cardio: Cardio | null; minutes: number; sel: MenuChoice };
+export type FitTime = { limit: number; dropped: string[]; reduced: string[]; cardioFrom: number | null; over: boolean };
+export type FitResult = { items: Item[]; removed: Removed[]; cardio: Cardio | null; time: FitTime };
+export type FitMenu = (input: FitInput) => FitResult;
 type Adjust = { light: boolean; setDelta: number; rirPlus: number; hold: boolean; min: boolean; added: boolean; notes: string[] };
 
 /** 体の状態。ctx: {cfg, catalog, sessions, rp, check, last, now} */
@@ -113,8 +119,9 @@ export function assessReadiness(ctx: BaseContext): Readiness {
 /**
  * 1つの候補日時 T のためのメニューを作る。
  * blocked: 回復の目安（推定）より前なので休ませる筋群（部分メニューのとき）
+ * minutes: 使える時間（分）。fit があるときだけ使う
  */
-export function buildPlan(ctx: PlanContext, T: Date, blocked: Group[]): Plan {
+export function buildPlan(ctx: PlanContext, T: Date, blocked: Group[], minutes?: number): Plan {
   const cfg = ctx.cfg,
     catalog = ctx.catalog,
     R = ctx.ready,
@@ -262,8 +269,16 @@ export function buildPlan(ctx: PlanContext, T: Date, blocked: Group[]): Plan {
     });
   }
 
-  const items = names.map((n) => makeItem(ctx, n, T, A(n)));
-  return { items: items, removed: removed, changes: planChanges(ctx, items, removed, sel), focus: planFocus(ctx, items, blocked, sel), cardio: planCardio(ctx) };
+  let items = names.map((n) => makeItem(ctx, n, T, A(n)));
+  let cardio = planCardio(ctx);
+  const fitted = ctx.fit ? ctx.fit({ ctx: ctx, items: items, cardio: cardio, minutes: minutes ?? cfg.durationMin, sel: sel }) : null;
+  if (fitted) {
+    items = fitted.items;
+    cardio = fitted.cardio;
+    removed.push(...fitted.removed);
+  }
+  const plan: Plan = { items: items, removed: removed, changes: planChanges(ctx, items, removed, sel), focus: planFocus(ctx, items, blocked, sel), cardio: cardio };
+  return fitted ? { ...plan, time: fitted.time } : plan;
 }
 
 /**

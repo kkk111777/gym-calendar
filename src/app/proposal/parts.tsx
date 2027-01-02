@@ -1,5 +1,6 @@
 // 提案の画面と、登録したメニューの画面で共通の部品
 import type { ReactNode } from "react";
+import type { TimeSummary } from "@/lib/menu/time";
 
 export const SUB = "text-xs leading-5 text-zinc-600 dark:text-zinc-300";
 
@@ -25,6 +26,26 @@ export function Tag({ children }: { children: ReactNode }) {
 
 export function Notice({ children }: { children: ReactNode }) {
   return <div className="rounded-xl bg-amber-50 p-3 text-sm leading-6 text-amber-900 dark:bg-amber-950 dark:text-amber-100">{children}</div>;
+}
+
+/** 推定の時間（手順3-5-②）。limit に収まらないときは、黄色で知らせる */
+export function TimeBox({ time, over }: { time: TimeSummary; over?: ReactNode }) {
+  const parts = [`準備運動${time.warmUp}分`, `筋トレ${time.lift}分`, ...(time.cardio ? [`有酸素${time.cardio}分（移動も入れて）`] : [])];
+  return (
+    <div className={`rounded-xl p-3 ${time.over ? "bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-100" : "bg-emerald-50 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-100"}`}>
+      <p className="text-base font-bold">⏱ 約{time.total}分（推定）</p>
+      <p className="text-xs leading-5">{parts.join("・")}</p>
+      {time.over ? (
+        <div className="mt-1 text-sm font-bold">
+          使える{time.limit}分を、約{time.over}分超えます。{over}
+        </div>
+      ) : (
+        <p className="text-xs leading-5">
+          使える時間は{time.limit}分。{time.spare > 0 ? `混雑などの予備を${time.spare}分見ています。` : "予備の時間がないので、混んでいると超えるかもしれません。"}
+        </p>
+      )}
+    </div>
+  );
 }
 
 export function Why({ reasons }: { reasons: string[] }) {

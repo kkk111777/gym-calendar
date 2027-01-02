@@ -20,6 +20,8 @@ import { RECORD_TYPE_LABEL } from "../exercises/catalog.ts";
 import { EQUIPMENT_LABEL } from "../records/labels.ts";
 import { fromLocalInputs, toLocalInputs } from "../records/time.ts";
 import type { Equipment, WorkoutSet } from "../records/workout.ts";
+import { timeKind, type TimeKind } from "./time.ts";
+import type { Group } from "../engine/config.ts";
 import { splitForEngine, type GymSchedule } from "../settings/schedule.ts";
 import type { Goal, Location, SessionMinutes } from "../settings/types.ts";
 
@@ -64,6 +66,8 @@ export type MenuInput = {
   goalChosen: boolean; // false なら、目的は計算の初期値（筋肥大）
   keyOf: Map<string, string>; // 種目の番号 → 計算用の名前
   idOf: Map<string, string>; // 計算用の名前 → 種目の番号
+  kindOf: Map<string, TimeKind>; // 計算用の名前 → 時間の計算に使う特徴（手順3-5-②）
+  priority: Group | null; // 時間が足りない日に、先に残す部位
 };
 
 export const GOAL_FOR_ENGINE: Record<Goal, string> = {
@@ -200,5 +204,7 @@ export function toMenuInput(src: MenuSource): MenuInput {
     goalChosen: src.goal !== null,
     keyOf,
     idOf,
+    kindOf: new Map(src.exercises.map((e) => [keyOf.get(e.id) as string, timeKind(e)])),
+    priority: src.schedule?.priority ?? null,
   };
 }

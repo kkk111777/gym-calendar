@@ -2,11 +2,11 @@
 // 登録の前に、種目・重さ・回数・セット数を直す画面（手順3-4-②）。「カレンダーに登録する」を押すまで、何も保存しない
 import Link from "next/link";
 import { useRef, useState } from "react";
-import { buildMenu, draftOf, type DraftItem } from "@/lib/menu/draft";
+import { buildMenu, draftOf, draftTime, type DraftItem } from "@/lib/menu/draft";
 import type { CandidateView, ProposalView } from "@/lib/menu/view";
 import { registerProposalAction } from "./actions";
 import { MenuEditor } from "./menu-editor";
-import { Card, Notice, SUB } from "./parts";
+import { Card, Notice, SUB, TimeBox } from "./parts";
 
 type FullView = Extract<ProposalView, { empty: false }>;
 
@@ -77,6 +77,7 @@ export function RegisterPanel({ view, cand, eventId, onCancel }: { view: FullVie
     );
   }
 
+  const time = draftTime(items, view.exercises, cand.plan.cardio?.text, cand.plan.time.limit);
   return (
     <div className="mt-4 space-y-4">
       <Card title="登録の前に確認">
@@ -85,6 +86,7 @@ export function RegisterPanel({ view, cand, eventId, onCancel }: { view: FullVie
       </Card>
 
       <MenuEditor items={items} start={start} options={view.exercises} defaults={view.defaults} errors={errors} disabled={saving} onChange={change} />
+      {time && <TimeBox time={time} over="このままでも登録できます。" />}
 
       {message && (
         <p role="alert" className="rounded-lg bg-red-50 p-4 text-sm text-red-700 dark:bg-red-950 dark:text-red-200">

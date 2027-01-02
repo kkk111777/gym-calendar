@@ -9,7 +9,7 @@
 import type { CalendarRow } from "../calendar/entries.ts";
 import { GROUP_LABEL, goalParams } from "../engine/config.ts";
 import type { Settings } from "../engine/settings.ts";
-import type { Change, Plan } from "../engine/adapt.ts";
+import type { Change, FitTime, Plan } from "../engine/adapt.ts";
 import { exerciseSide } from "../engine/model.ts";
 import type { EmptyProposal } from "../engine/proposal.ts";
 import { rirText, weightText, type Item } from "../engine/progression.ts";
@@ -20,6 +20,8 @@ import type { WorkoutSet } from "../records/workout.ts";
 import { DEFAULT_SCHEDULE, scheduleText } from "../settings/schedule.ts";
 import type { MenuProposal } from "./candidates.ts";
 import { repsRange, type ExerciseOption, type ItemDefaults } from "./draft.ts";
+import { itemTime } from "./fit.ts";
+import { cardioMinutes, menuTime, minutesText, restMinutes, timeKind, timeSummary, type TimeSummary } from "./time.ts";
 import type { MenuExercise, MenuInput, MenuSource } from "./convert.ts";
 
 export type MenuItemView = {
@@ -28,6 +30,7 @@ export type MenuItemView = {
   sub: string; // 休憩と止めどころ
   tags: string[];
   reasons: string[];
+  time: string; // 「約12分（休憩3分で計算）」
   // ここから下は、登録の前に直すための値（手順3-4-②）
   exerciseId: string;
   bw: boolean;
@@ -45,6 +48,8 @@ export type PlanView = {
   cardio: { text: string; reason: string } | null;
   focus: string[];
   changes: { what: string; why: string }[];
+  time: TimeSummary;
+  fit: { text: string; names: string[] } | null; // 時間に合わせて変えたこと。変えていなければ null
 };
 export type RecoveryRow = { label: string; status: string; detail: string; reasons: string[] };
 export type CandidateView = {
@@ -52,6 +57,7 @@ export type CandidateView = {
   endsAt: string; // 終わりの時刻（ISO）
   label: string; // 「12月25日（金） 18:00〜19:00」
   recommended: boolean;
+  short: number | null; // 空きが短い日の候補の長さ（分）
   restText: string | null; // 早めの部分メニューで休ませる部位
   plan: PlanView;
   recovery: RecoveryRow[];
@@ -75,6 +81,7 @@ export type ProposalView =
       notes: string[];
       diet: boolean;
       references: { no: number; title: string; url: string | null }[];
+      minutes: number; // 1回の時間（今回だけの切り替えも入れたもの）
     };
 
 const when = (d: Date | string, tz: string) => {
@@ -127,7 +134,7 @@ export function changeWhy(c: Change, items: Item[]): string {
 export function exerciseOptions(exercises: MenuExercise[], keyOf: Map<string, string>): ExerciseOption[] {
   return exercises
     .filter((e) => !e.archived)
-    .map((e) => ({ id: e.id, name: keyOf.get(e.id) as string, type: e.recordType, step: e.step }))
+    .map((e) => ({ id: e.id, name: keyOf.get(e.id) as string, type: e.recordType, step: e.step, kind: timeKind(e) }))
     .sort((a, b) => a.name.localeCompare(b.name, "ja"));
 }
 
@@ -144,9 +151,24 @@ function otherSideWhy(c: Change, side: string | null, input: MenuInput): string 
   return def && exerciseSide(def) !== side ? `今回は${side}の日なので、反対側の種目は休みます。次の回でまた候補になります。` : null;
 }
 
-function planView(plan: Pick<Plan, "items" | "cardio" | "focus" | "changes">, side: string | null, input: MenuInput): PlanView {
+/** 時間に合わせて変えたことの、短い知らせ */
+function fitText(t: FitTime | undefined): PlanView["fit"] {
+  if (!t) return null;
+  const parts = [t.dropped.length && `${t.dropped.length}種目を外しました`, t.reduced.length && `${t.reduced.length}種目のセットを減らしました`, t.cardioFrom !== null && "有酸素運動を短くしました"].filter(Boolean);
+  return parts.length ? { text: `時間に合わせて、${parts.join("。")}。休憩は短くしていません。`, names: t.dropped } : null;
+}
+
+/** 有酸素運動を別の日にしたときは、「最後に有酸素運動」と言わない（計算の文は v1.8 のままなので、画面でだけ言いかえる） */
+const focusText = (f: string, skipped: boolean) => (skipped ? f.replace("して、最後に有酸素運動 ", "します。有酸素運動は別の日に ").replace("最後に有酸素運動 ", "有酸素運動は別の日に ") : f);
+
+function planView(plan: Pick<Plan, "items" | "cardio" | "focus" | "changes" | "time">, side: string | null, input: MenuInput): PlanView {
+  const kindOf = (name: string) => input.kindOf.get(name) ?? timeKind({ id: "" });
+  const time = menuTime(plan.items.map((it) => itemTime(it, kindOf(it.name))), cardioMinutes(plan.cardio?.text));
   return {
-    items: plan.items.map((it) => ({
+    time: timeSummary(time, plan.time?.limit ?? input.data.cfg.durationMin),
+    fit: fitText(plan.time),
+    items: plan.items.map((it, i) => ({
+      time: `約${Math.round(time.each[i])}分（休憩${minutesText(restMinutes(it.restText, kindOf(it.name).small))}で計算）`,
       name: it.name,
       line: `${weightText(it)} × ${it.repsText} × ${it.sets}セット`,
       sub: `休憩${it.restText}／最後のセットは、${it.rirText}`,
@@ -163,7 +185,7 @@ function planView(plan: Pick<Plan, "items" | "cardio" | "focus" | "changes">, si
       reasons: [it.reason, ...(it.setNote ? [`セット数：${it.setNote}`] : []), ...(it.adjust ?? []).map((a) => `調整：${a}`)],
     })),
     cardio: plan.cardio ? { text: plan.cardio.text, reason: plan.cardio.reason } : null,
-    focus: plan.focus,
+    focus: plan.focus.map((f) => focusText(f, !!plan.time?.cardioFrom && cardioMinutes(plan.cardio?.text) === 0)),
     changes: plan.changes.map((c) => ({ what: c.what, why: otherSideWhy(c, side, input) ?? changeWhy(c, plan.items) })),
   };
 }
@@ -208,6 +230,7 @@ export function toProposalView(p: MenuProposal | EmptyProposal, input: MenuInput
       endsAt: c.end.toISOString(),
       label: range(c.start, c.end, tz),
       recommended: i === p.recommended,
+      short: c.short ? Math.round((c.end.getTime() - c.start.getTime()) / 60000) : null,
       restText: c.kind === "partial" ? c.blocked.map((g) => GROUP_LABEL[g]).join("・") : null,
       plan: planView(c.plan as Plan, p.side, input),
       recovery: recoveryView(p, c.start, tz),
@@ -218,6 +241,7 @@ export function toProposalView(p: MenuProposal | EmptyProposal, input: MenuInput
     notes: p.notes,
     diet: p.goal === "ダイエット",
     references: [],
+    minutes: input.data.cfg.durationMin,
   };
   // 文の中の［番号］に出てくる参考文献だけを並べる
   const used = new Set([...JSON.stringify(view).matchAll(/\[(\d+)\]/g)].map((m) => Number(m[1])));

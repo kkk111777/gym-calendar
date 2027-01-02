@@ -58,6 +58,8 @@ async function EditLoader({ params }: { params: Promise<{ id: string }> }) {
       revision={revision}
       options={options.data.exercises}
       defaults={options.data.defaults}
+      cardio={menu.cardio?.text}
+      limit={Math.round((Date.parse(endsAt) - Date.parse(startsAt)) / 60000)}
     />
   );
 }

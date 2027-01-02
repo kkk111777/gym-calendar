@@ -178,11 +178,12 @@ export async function loadMenuProposal(
   client: SupabaseClient,
   now = new Date(),
   availability?: Availability, // 省略なら本人の設定、それもなければ初期値
+  minutes?: SessionMinutes | null, // 今回だけ使う「1回の時間」（手順3-5-②）
 ): Promise<{ ok: true; data: LoadedProposal } | { ok: false; code: string }> {
   const source = await loadMenuSource(client, now);
   if (!source.ok) return source;
   const schedule = await loadSchedule(client, source.data.timeZone, now);
   if (!schedule.ok) return schedule;
-  const input = toMenuInput(source.data);
+  const input = toMenuInput(minutes ? { ...source.data, sessionMinutes: minutes } : source.data);
   return { ok: true, data: { proposal: buildMenuProposal(input, schedule.data, now, availability ?? (source.data.schedule ? toAvailability(source.data.schedule) : DEFAULT_AVAILABILITY)), input, source: source.data, schedule: schedule.data } };
 }

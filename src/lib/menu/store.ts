@@ -55,7 +55,7 @@ export async function loadRegisteredMenu(client: SupabaseClient, eventId: string
  * 登録したメニューの種目を直す（2026-12-26）。予定の日時・筋トレの記録には書かない。
  * revision＝直しはじめたときの版。その後に別の画面で直されていたら、上書きせずに changed_elsewhere
  */
-export async function updateRegisteredItems(client: SupabaseClient, eventId: string, items: SavedItem[], revision: number): Promise<{ ok: true } | { ok: false; code: string }> {
+export async function updateRegisteredItems(client: SupabaseClient, eventId: string, items: SavedItem[], revision: number, minutes?: number): Promise<{ ok: true } | { ok: false; code: string }> {
   const read = async () => {
     const r = await client.from("proposals").select("menu, revision").eq("calendar_event_id", eventId).maybeSingle();
     if (r.error) return "save_failed";
@@ -66,7 +66,7 @@ export async function updateRegisteredItems(client: SupabaseClient, eventId: str
   const cur = await read();
   if (typeof cur === "string") return { ok: false, code: cur };
   if (cur.revision === revision) {
-    const menu: SavedMenu = { ...cur.menu, items };
+    const menu: SavedMenu = { ...cur.menu, items, minutes }; // minutes：直したあとの推定時間（分からなければ消す）
     const w = await client.from("proposals").update({ menu }).eq("calendar_event_id", eventId).eq("revision", revision).select("revision");
     if (w.error) return { ok: false, code: "save_failed" };
     if (w.data?.length) return { ok: true };

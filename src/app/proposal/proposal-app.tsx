@@ -5,7 +5,8 @@ import { ExerciseGuide } from "@/app/guide/exercise-guide";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import type { CandidateView, ProposalView } from "@/lib/menu/view";
-import { Card, Footnotes, Notice, SUB, Tag, Why } from "./parts";
+import { MINUTES_CHOICES } from "@/lib/settings/types";
+import { Card, Footnotes, Notice, SUB, Tag, TimeBox, Why } from "./parts";
 import { RegisterPanel } from "./register-panel";
 
 // Next.js は前の画面を裏に残すので、そのままだと「やめる」で捨てた変更や、前の「登録しました」が残る。
@@ -69,6 +70,27 @@ function Proposal({ view }: { view: ProposalView }) {
       </Card>
 
       <Card title="1. いつ行く？">
+        <div>
+          <p className="font-bold">使える時間（今回だけ）</p>
+          <div className="mt-1 grid grid-cols-3 gap-2">
+            {MINUTES_CHOICES.map((c) => {
+              const on = c.value === view.minutes;
+              return (
+                <Link
+                  key={c.value}
+                  href={`/proposal?minutes=${c.value}`}
+                  replace
+                  scroll={false}
+                  aria-current={on ? "true" : undefined}
+                  className={`flex min-h-12 items-center justify-center rounded-lg border-2 font-bold ${on ? "border-emerald-600 bg-emerald-600 text-white" : "border-zinc-300 text-zinc-800 dark:border-zinc-700 dark:text-zinc-100"}`}
+                >
+                  {c.label}
+                </Link>
+              );
+            })}
+          </div>
+          <p className={`mt-1 ${SUB}`}>準備運動から最後の運動まで（着替えは入れない）。ここで変えても、いつもの設定は変わりません。</p>
+        </div>
         <p className={SUB}>回復の目安（推定）は {view.earliest} ごろです。選ぶ日時によって、メニューが少し変わります。</p>
         {view.nextGym && (
           <p className="rounded-xl bg-blue-50 p-3 text-sm text-blue-900 dark:bg-blue-950 dark:text-blue-100">
@@ -94,6 +116,7 @@ function Proposal({ view }: { view: ProposalView }) {
                   <input type="radio" name="candidate" checked={on} onChange={() => setChosen(c.key)} className="size-5 shrink-0 accent-emerald-600" />
                   <span>
                     <span className="font-bold">{c.label}</span> {c.recommended && <Tag>おすすめ</Tag>}
+                    {c.short && <span className={`block ${SUB}`}>この日は空きが短いので、{c.short}分のメニュー</span>}
                     {c.restText && <span className={`block ${SUB}`}>早めの部分メニュー（「{c.restText}」はお休み）</span>}
                   </span>
                 </label>
@@ -123,6 +146,16 @@ function Proposal({ view }: { view: ProposalView }) {
           {cur && `${cur.label}・`}
           {view.side}・{view.goalLabel}・上から順に
         </p>
+        <TimeBox
+          time={plan.time}
+          over="上で長い時間や別の日を選ぶか、「行ける曜日・時間を変える」で上半身と下半身を交互にするか、次の画面で種目を外してください。"
+        />
+        {plan.fit && (
+          <p className="font-bold">
+            {plan.fit.text}
+            {plan.fit.names.length > 0 && <span className={`block font-normal ${SUB}`}>外した種目：{plan.fit.names.join("、")}（理由は「4. 前回から変えたところ」）</span>}
+          </p>
+        )}
         <ol className="divide-y divide-zinc-200 dark:divide-zinc-700">
           {plan.items.map((it, i) => (
             <li key={it.name} className="py-3">
@@ -134,6 +167,7 @@ function Proposal({ view }: { view: ProposalView }) {
               </p>
               <p className="mt-1">{it.line}</p>
               <p className={SUB}>{it.sub}</p>
+              <p className={SUB}>⏱ {it.time}</p>
               <ExerciseGuide exerciseId={it.exerciseId} name={it.name} />
               <Why reasons={it.reasons} />
             </li>

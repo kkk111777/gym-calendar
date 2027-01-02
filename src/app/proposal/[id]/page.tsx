@@ -57,6 +57,7 @@ async function MenuLoader({ params }: { params: Promise<{ id: string }> }) {
 
   const { title, startsAt, endsAt, menu } = r.data;
   const tz = String(profile.data?.timezone ?? "Asia/Tokyo");
+  const limit = Math.round((Date.parse(endsAt) - Date.parse(startsAt)) / 60000); // 予定の長さ（動かしたあとの今の長さ）
   return (
     <div className="mt-2 space-y-4">
       <h1 className="text-2xl font-bold text-zinc-900 dark:text-zinc-50">{title}</h1>
@@ -68,6 +69,12 @@ async function MenuLoader({ params }: { params: Promise<{ id: string }> }) {
         <p className={SUB}>
           {menu.side}・{menu.goalLabel}・上から順に{menu.restText && `（「${menu.restText}」はお休み）`}
         </p>
+        {menu.minutes && (
+          <p className="font-bold">
+            ⏱ 約{menu.minutes}分（推定）
+            {menu.minutes > limit && <span className="block text-amber-800 dark:text-amber-200">予定の{limit}分を、約{menu.minutes - limit}分超えます。</span>}
+          </p>
+        )}
         <ol className="divide-y divide-zinc-200 dark:divide-zinc-700">
           {menu.items.map((it, i) => {
             const changed = changeOf(it);

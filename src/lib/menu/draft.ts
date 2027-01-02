@@ -9,13 +9,15 @@
 // * 時間だけの種目と補助の重さを使う種目は、自分で選んだときだけ入る（自動の提案はまだしない。計算には渡らない）
 // * 画面から来た形は信じない。サーバーで cleanMenu・cleanItems を通してから保存する
 import { isRecordType, usesWeight, type RecordType } from "../exercises/catalog.ts";
+import { cardioMinutes, menuTime, timeKind, timeSummary, type TimeKind, type TimeSummary } from "./time.ts";
 import type { CandidateView, MenuItemView, PlanView, ProposalView } from "./view.ts";
 
 export const LIMITS = { items: 15, sets: 20, reps: 200, seconds: 7200, weight: 1000 } as const;
+export const MINUTES_MAX = 100000; // 推定時間の上限（こわれた値を止めるため）
 const DEFAULT_STEP = 2.5; // 種目が一覧にないとき（しまった種目など）の、重さの刻み
 const DEFAULT_SECONDS = { min: 30, max: 60 }; // 時間だけの種目を足したときの、最初の値
 
-export type ExerciseOption = { id: string; name: string; type: RecordType; step: number };
+export type ExerciseOption = { id: string; name: string; type: RecordType; step: number; kind?: TimeKind };
 export type ItemDefaults = { repsMin: number; repsMax: number; sets: number; rest: string; rir: string };
 
 /** もとの提案の値 */
@@ -64,6 +66,8 @@ export type SavedMenu = {
   ready: { label: string; reasons: string[] };
   diet: boolean;
   references: { no: number; title: string; url: string | null }[];
+  // 登録・変更したときの推定時間（分、予備は入れない）。あとで実際の時間と比べるために残す。2027-01-02 より前のメニューにはない
+  minutes?: number;
 };
 type FullView = Extract<ProposalView, { empty: false }>;
 
@@ -193,6 +197,14 @@ export function buildItems(items: DraftItem[]): { ok: true; items: SavedItem[] }
   return Object.keys(errors).length ? { ok: false, errors } : { ok: true, items: items.map(savedItem) };
 }
 
+/** 直している途中のメニューの時間。数字がまだ正しくない種目があれば null（手順3-5-②） */
+export function draftTime(items: DraftItem[], options: ExerciseOption[], cardio: string | undefined, limit: number): TimeSummary | null {
+  if (items.length === 0 || items.some((d) => itemError(d) !== null)) return null;
+  const kindOf = (id: string) => options.find((o) => o.id === id)?.kind ?? timeKind({ id });
+  const list = items.map((d) => ({ kind: kindOf(d.exerciseId), type: d.type, most: Number(d.repsMax), sets: Number(d.sets), rest: d.rest, first: d.tags.includes("初めて") }));
+  return timeSummary(menuTime(list, cardioMinutes(cardio)), limit);
+}
+
 /** 提案と直した内容 → 登録するメニュー */
 export function buildMenu(view: FullView, cand: CandidateView, items: DraftItem[]): { ok: true; menu: SavedMenu } | Errors {
   const r = buildItems(items);
@@ -211,6 +223,7 @@ export function buildMenu(view: FullView, cand: CandidateView, items: DraftItem[
       ready: view.ready,
       diet: view.diet,
       references: view.references,
+      minutes: draftTime(items, view.exercises, cand.plan.cardio?.text, cand.plan.time.limit)?.total,
     },
   };
 }
@@ -330,6 +343,7 @@ export function cleanMenu(v: unknown): SavedMenu | null {
         if (url !== null && !/^https:\/\//.test(url)) throw new Bad(); // リンクにするので、ふつうのURLだけ
         return { no: whole(r.no, 9999), title: text(r.title, 500), url };
       }),
+      ...(m.minutes === undefined || m.minutes === null ? {} : { minutes: whole(m.minutes, MINUTES_MAX) }),
     };
   } catch (e) {
     if (e instanceof Bad) return null;

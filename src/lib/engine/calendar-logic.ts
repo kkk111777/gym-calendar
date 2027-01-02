@@ -8,7 +8,8 @@ import { fromLocalInputs, toLocalInputs } from "../records/time.ts";
 
 // events: [{start(ms), end(ms), allDay, mine（このアプリの予定）, declined（不参加）}]
 export type CalendarEvent = { start: number; end: number; allDay: boolean; mine: boolean; declined: boolean };
-export type Slot = { start: Date; end: Date };
+export type Slot = { start: Date; end: Date; short?: boolean }; // short：ふだんより短い空き（v2.0 手順3-5-②。v1.8 の探し方では付かない）
+export type FindSlots = (earliest: Date, events: CalendarEvent[], cfg: Settings, now: Date, timeZone?: string) => Slot[];
 
 export function findCandidates(earliest: Date, events: CalendarEvent[], cfg: Settings, now: Date, timeZone?: string): Slot[] {
   const allowed: Record<number, boolean> = {};
